@@ -5,9 +5,8 @@ source "https://rubygems.org"
 
 ruby ">= 3.3"
 
-# The adornment framework (core, model and api). Until it is released, it comes from this
-# repository's checkout, which holds the gem and its parts; afterwards: gem "adornment", "~> 0.1"
-gem "adornment", "~> 0.1"
+# adornment-api, with adornment-core and adornment-model, from RubyGems.
+gem "adornment-api", "~> 0.1"
 
 gem "puma", ">= 6.4"             # the web server rackup starts
 gem "rack-session", ">= 2.1.2"   # the session cookie (config.ru)

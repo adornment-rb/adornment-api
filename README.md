@@ -122,7 +122,7 @@ real project would be. It is a small marketplace with 37 operations: accounts, c
 items, a JSON:API catalogue, orders, preferences and administration. Requests and responses are
 adornment-model classes in `dto/` (`CreateItemRequest`, `ItemResponse`, ...), beside `domain/`,
 `errors/`, `repositories/`, `services/`, `dependencies/` and `endpoints/`. It is an app of its
-own, with a Gemfile on the `adornment` gem. It loads its files with rack-unreloader, so in
+own, with a Gemfile on the `adornment-api` gem. It loads its files with rack-unreloader, so in
 development a changed file is reloaded on the next request:
 `cd examples/shop && bundle install && bundle exec rackup`, then open `/docs`.
 Its own suite, [`examples/shop/spec`](examples/shop/spec/spec_helper.rb) (`bundle exec rspec`
@@ -1662,7 +1662,8 @@ BEFORE=/scratch/before ruby benchmarks/before_after.rb   # two checkouts: boot, 
 ```
 
 The Gemfiles use the released adornment-core and adornment-model. More in
-[docs/testing.md](docs/testing.md) and [docs/benchmarks.md](docs/benchmarks.md).
+[docs/testing.md](docs/testing.md) and [docs/benchmarks.md](docs/benchmarks.md). To contribute, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
