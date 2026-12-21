@@ -11,7 +11,7 @@
 #
 # BEFORE and AFTER are checkouts that contain adornment-core/ and adornment-api/. Writes
 # benchmarks/results/<ruby>-<interp|yjit>-<NAME, default before-vs-after>.md and prints it.
-require_relative "../../benchmarks/support"
+require_relative "benchmark_support"
 extend BenchmarkSupport
 
 require "fileutils"

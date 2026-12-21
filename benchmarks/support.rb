@@ -8,10 +8,17 @@
 # Every measurement runs one implementation per process. Both are loaded without Bundler, from the
 # same installed gems (rack, json), so they run against the same dependency versions.
 module BenchSupport
-  ROOT = File.expand_path("../..", __dir__) # the adornment checkout
   API = File.expand_path("..", __dir__)
+
+  # adornment-core and adornment-model: checkouts next to this one when there are any, otherwise
+  # the installed gems.
+  def self.lib_paths(name)
+    checkout = File.expand_path("../../#{name}/lib", __dir__)
+    File.directory?(checkout) ? [checkout] : Gem::Specification.find_by_name(name).full_require_paths
+  end
+
   IMPLS = {
-    "new" => { load_path: [File.join(API, "lib"), File.join(ROOT, "adornment-core/lib"), File.join(ROOT, "adornment-model/lib")],
+    "new" => { load_path: [File.join(API, "lib"), *lib_paths("adornment-core"), *lib_paths("adornment-model")],
                require: "adornment/api",
                namespace: "Adornment::API", shop: File.join(API, "examples/shop/app.rb") },
     "roda" => { load_path: [], require: "roda", namespace: nil, requests_app: "roda_app" }

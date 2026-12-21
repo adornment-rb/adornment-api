@@ -10,7 +10,7 @@
 #
 # Use before_after.rb to compare two revisions (boot and requests). Reports go to RESULTS
 # (default benchmarks/results), as Markdown and JSON.
-require_relative "../../benchmarks/support"
+require_relative "benchmark_support"
 extend BenchmarkSupport
 
 require "fileutils"
