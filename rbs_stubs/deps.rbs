@@ -1,0 +1,45 @@
+# Minimal stubs for the types of other gems that sig/ mentions: adornment-core, adornment-model
+# and rack ship no RBS. Not packaged; only for `rbs validate` (see the README's Development section).
+module Adornment
+  class Error < StandardError
+  end
+
+  class DefinitionError < Error
+  end
+
+  module Annotation
+    def self.[]: (**untyped policies) -> Module
+    def validate: (untyped site) -> void
+  end
+
+  def self.immutable_copy: [T] (T value) -> T
+
+  module Model
+    module Boolean
+    end
+
+    module Optional
+    end
+
+    module List
+    end
+
+    module Any
+    end
+
+    class Error
+    end
+  end
+
+  module Core
+    # The class-level readers adornment-core extends into every annotation type.
+    module TypeMethods
+      def short_name: () -> String
+    end
+  end
+end
+
+module Rack
+  class Request
+  end
+end

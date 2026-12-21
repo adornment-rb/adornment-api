@@ -1,0 +1,20 @@
+# frozen_string_literal: true
+
+# The shop is an app of its own: `bundle install` and `bundle exec rackup` in this directory.
+source "https://rubygems.org"
+
+ruby ">= 3.3"
+
+# The adornment framework (core, model and api). Until it is released, it comes from this
+# repository's checkout, which holds the gem and its parts; afterwards: gem "adornment", "~> 0.1"
+gem "adornment", "~> 0.1"
+
+gem "puma", ">= 6.4"             # the web server rackup starts
+gem "rack-session", ">= 2.1.2"   # the session cookie (config.ru)
+gem "rack-unreloader", "~> 2.1"  # reloads changed files in development (app.rb)
+gem "rackup", "~> 2.1"
+
+group :test do
+  gem "rack-test", "~> 2.2" # requests in specs, with a cookie jar
+  gem "rspec", "~> 3.13"    # bundle exec rspec
+end

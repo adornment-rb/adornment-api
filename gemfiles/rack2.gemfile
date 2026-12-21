@@ -1,0 +1,19 @@
+# frozen_string_literal: true
+
+# The Rack 2 leg of the test matrix (the default Gemfile is Rack 3):
+#   BUNDLE_GEMFILE=gemfiles/rack2.gemfile BUNDLE_PATH=vendor bundle install
+#   BUNDLE_GEMFILE=gemfiles/rack2.gemfile BUNDLE_PATH=vendor bundle exec rspec
+source "https://rubygems.org"
+
+gemspec path: ".."
+
+gem "rack", "~> 2.2"
+
+gem "dry-schema", "~> 1.13"
+gem "dry-validation", "~> 1.10"
+gem "json_schemer", "~> 2.4"
+gem "rack-test", "~> 2.2" # the shop example's own suite
+gem "rack-unreloader", "~> 2.1" # the shop example
+gem "rake", "~> 13.0"
+gem "roda", "~> 3.100" # spec/api/roda_benchmark_spec.rb
+gem "rspec", "~> 3.13"

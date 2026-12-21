@@ -1,0 +1,233 @@
+# frozen_string_literal: true
+
+# Block-bodied endpoints below resolve constants lexically: this module makes the markers visible.
+module OpenapiSpec
+  include Adornment::API::Parameters
+
+  require "json_schemer"
+  require_relative "../../examples/shop/app"
+
+  RSpec.describe "OpenAPI" do
+    let(:snapshot) { File.expand_path("../fixtures/shop_openapi.json", __dir__) }
+    let(:app) { Shop.app(strict: false) }
+
+    it "matches the snapshot, key order included (UPDATE_SNAPSHOTS=1 rewrites it)" do
+      File.write(snapshot, "#{JSON.pretty_generate(app.openapi)}\n") if ENV["UPDATE_SNAPSHOTS"]
+      # Compared compactly: pretty-printing of empty arrays differs between json gem versions.
+      expect(JSON.generate(app.openapi)).to eq(JSON.generate(JSON.parse(File.read(snapshot))))
+    end
+
+    describe "parameter annotations" do
+      let(:parameters_snapshot) { File.expand_path("../fixtures/parameters_openapi.json", __dir__) }
+
+      before { load File.expand_path("../fixtures/parameters_endpoint.rb", __dir__) unless defined?(ParametersFixture) }
+
+      let(:doc) { ParametersFixture::App.new.openapi }
+
+      it "matches the snapshot and is valid OpenAPI 3.1" do
+        File.write(parameters_snapshot, "#{JSON.pretty_generate(doc)}\n") if ENV["UPDATE_SNAPSHOTS"]
+        expect(JSON.generate(doc)).to eq(JSON.generate(JSON.parse(File.read(parameters_snapshot))))
+        expect(JSONSchemer.openapi(doc).validate.map { |e| e.slice("error", "data_pointer") }).to eq([])
+      end
+
+      it "documents path, query, header and cookie parameters, models field by field, and a dependency's parameters" do
+        params = doc.dig("paths", "/boards/{board_id}/notes", "get", "parameters")
+        expect(params.map { |p| p.values_at("in", "name", "required") }).to eq([
+                                                                                 ["path", "board_id", true], ["query", "q", false], ["query", "limit", false], ["query", "ids", false],
+                                                                                 ["query", "word", false],
+                                                                                 ["query", "page", false], ["query", "size", false], # declared by Dep[Pagination]; grouped by `in`
+                                                                                 ["header", "user-agent", false], ["header", "X-Trace-Id", false], ["header", "legacy_key", false], ["header", "x-request-id", true], ["header", "x-span", false],
+                                                                                 ["cookie", "locale", false], ["cookie", "theme", false]
+                                                                               ])
+        expect(params[0]).to eq("name" => "board_id", "in" => "path", "required" => true, "description" => "The board",
+                                "schema" => { "type" => "integer", "title" => "Board", "description" => "The board", "minimum" => 1 })
+        expect(params[4]).to eq("name" => "word", "in" => "query", "required" => false, "deprecated" => true,
+                                "schema" => { "type" => %w[string null], "minLength" => 2, "pattern" => "^[a-z]+$",
+                                              "title" => "Word", "examples" => ["lamp"], "default" => nil })
+        # a nil default of a non-nilable type is left out; the type stays as declared
+        expect(params[9]).to eq("name" => "legacy_key", "in" => "header", "required" => false, "schema" => { "type" => %w[string null], "title" => "Legacy Key", "default" => nil })
+        expect(params[8]["schema"]).to eq("type" => "string", "title" => "X-Trace-Id", "default" => "-")
+        expect(params.map { |p| p["name"] }).not_to include("internal") # include_in_schema: false
+      end
+
+      it "documents embedded JSON bodies and forms as Body_<operationId> components, files by media type" do
+        schemas = doc.dig("components", "schemas")
+        expect(doc.dig("paths", "/boards/{board_id}/notes", "post", "requestBody", "content").keys).to eq(["application/json"])
+        expect(schemas["Body_create_boards__board_id__notes_post"]["properties"].keys).to eq(%w[note meta priority])
+        expect(schemas["Body_create_boards__board_id__notes_post"]["required"]).to eq(%w[note meta])
+        expect(schemas["Body_rename_boards__board_id__title_put"]["properties"]).to eq("title" => { "type" => "string", "maxLength" => 80, "title" => "Title" })
+        expect(doc.dig("paths", "/boards/{board_id}/cover", "put", "requestBody", "content").keys).to eq(["multipart/form-data"])
+        expect(schemas["Body_cover_boards__board_id__cover_put"]["properties"].slice("image", "extras")).to eq(
+          "image" => { "type" => "string", "contentMediaType" => "application/octet-stream", "title" => "Image", "description" => "The cover" },
+          "extras" => { "type" => "array", "items" => { "type" => "string", "contentMediaType" => "application/octet-stream" }, "title" => "Extras" }
+        )
+        expect(doc.dig("paths", "/login", "post", "requestBody", "content").keys).to eq(["application/x-www-form-urlencoded"])
+        expect(schemas["Body_login_login_post"]["required"]).to eq(%w[username pass])
+      end
+
+      it "adds the ValidationError schemas and a 422 on every operation with parameters or a body" do
+        expect(doc.dig("components", "schemas", "HTTPValidationError")).to eq(
+          "type" => "object", "title" => "HTTPValidationError",
+          "properties" => { "detail" => { "type" => "array", "title" => "Detail", "items" => { "$ref" => "#/components/schemas/ValidationError" } } }
+        )
+        expect(doc.dig("components", "schemas", "ValidationError", "required")).to eq(%w[loc msg type])
+        expect(doc.dig("components", "schemas", "ValidationError", "properties").keys).to eq(%w[loc msg type ctx])
+        with = doc["paths"].except("/health").values.flat_map(&:values)
+        expect(with.map { |op| op.dig("responses", "422") }).to all(eq(
+                                                                      "description" => "Validation Error",
+                                                                      "content" => { "application/json" => { "schema" => { "$ref" => "#/components/schemas/HTTPValidationError" } } }
+                                                                    ))
+        expect(doc.dig("paths", "/health", "get", "responses").keys).to eq(%w[200 500])
+      end
+    end
+
+    describe "routing, metadata and outputs" do
+      let(:operations_snapshot) { File.expand_path("../fixtures/operations_openapi.json", __dir__) }
+
+      before { load File.expand_path("../fixtures/operations_endpoint.rb", __dir__) unless defined?(OperationsFixture) }
+
+      let(:doc) { OperationsFixture::App.new.openapi }
+
+      it "matches the snapshot and is valid OpenAPI 3.1" do
+        File.write(operations_snapshot, "#{JSON.pretty_generate(doc)}\n") if ENV["UPDATE_SNAPSHOTS"]
+        expect(JSON.generate(doc)).to eq(JSON.generate(JSON.parse(File.read(operations_snapshot))))
+        expect(JSONSchemer.openapi(doc).validate.map { |e| e.slice("error", "data_pointer") }).to eq([])
+      end
+
+      it "documents App[info:, servers:, tag_docs:]" do
+        expect(doc["info"]).to eq("title" => "Operations", "version" => "2.0", "description" => "Phase 2 features")
+        expect(doc["servers"]).to eq([{ "url" => "https://api.example.com", "description" => "production" }])
+        expect(doc["tags"]).to eq([{ "name" => "Reports", "description" => "Everything about reports" },
+                                   { "name" => "Pets", "description" => "Cats and dogs" }])
+      end
+
+      it "documents Operation metadata, prefixes, mount at:/tags:, Route and hidden operations" do
+        show = doc.dig("paths", "/reports/{id}", "get")
+        expect(show.slice("operationId", "summary", "description", "tags"))
+          .to eq("operationId" => "getReport", "summary" => "Show a report", "description" => "One report by id.", "tags" => %w[Reports Read])
+        latest = doc.dig("paths", "/reports/{id}/latest", "get")
+        expect(latest.slice("deprecated", "x-internal")).to eq("deprecated" => true, "x-internal" => true)
+        expect(doc.dig("paths", "/reports/{id}").keys).to eq(%w[get put patch])
+        expect(doc.dig("paths", "/reports/{id}", "put", "operationId")).to eq("update_reports__id__put")
+        expect(doc.dig("paths", "/v2/pets/{name}", "get", "tags")).to eq(["Pets"])
+        expect(doc["paths"].keys).not_to include("/reports/debug", "/pets/{name}")
+      end
+
+      it "documents every Output: several statuses, OneOf, nil, File, Redirect, and raises: of the class" do
+        create = doc.dig("paths", "/reports", "post", "responses")
+        expect(create.keys).to eq(%w[201 202 410 500])
+        expect(create.dig("201", "headers", "Location")).to eq("required" => true, "schema" => { "type" => "string" })
+        expect(doc.dig("paths", "/v2/pets/{name}", "get", "responses", "200", "content", "application/json", "schema"))
+          .to eq("oneOf" => [{ "$ref" => "#/components/schemas/OperationsFixture.CatOut" },
+                             { "$ref" => "#/components/schemas/OperationsFixture.DogOut" }])
+        expect(doc.dig("paths", "/reports/{id}", "put", "responses", "204")).to eq("description" => "No Content")
+        expect(doc.dig("paths", "/reports/{id}/export.csv", "get", "responses", "200", "content"))
+          .to eq("text/csv" => { "schema" => { "type" => "string", "format" => "binary" } })
+        expect(doc.dig("paths", "/reports/{id}/latest", "get", "responses", "307"))
+          .to eq("description" => "Temporary Redirect", "headers" => { "Location" => { "required" => true, "schema" => { "type" => "string" } } })
+      end
+    end
+
+    it "is a valid OpenAPI 3.1 document, but for the relative tokenUrl" do
+      # OpenAPI 3.1's schema wants an absolute tokenUrl (format: uri); the shop's is
+      # relative ("/auth/token"), which Swagger UI resolves against the page. That is the only
+      # failure allowed: the flow then also fails the scheme's unevaluatedProperties.
+      errors = JSONSchemer.openapi(app.openapi).validate.map { |e| e.slice("error", "data_pointer") }
+      flows = "/components/securitySchemes/OAuth2PasswordBearer/flows"
+      expect(errors.map { |e| e["data_pointer"] }).to contain_exactly("#{flows}/password/tokenUrl", flows)
+      expect(errors.find { |e| e["data_pointer"].end_with?("tokenUrl") }["error"]).to include("does not match format: uri")
+    end
+
+    it "is deterministic across builds" do
+      expect(JSON.generate(Shop.app.openapi)).to eq(JSON.generate(app.openapi))
+    end
+
+    it "documents parameters, bodies, responses and components from the registry" do
+      doc = app.openapi
+      index = doc.dig("paths", "/items", "get")
+      expect(index["parameters"].map { |p| p.values_at("name", "in") }) # a flattened query model, then the action's own
+        .to eq([%w[q query], %w[category_id query], %w[min_price query], %w[max_price query], %w[sort query],
+                %w[tag query], %w[page query], %w[per_page query], %w[X-Request-ID header], %w[currency cookie]])
+      expect(index["parameters"][5]["schema"])
+        .to eq("type" => "array", "items" => { "type" => "string" }, "maxItems" => 5, "title" => "Tag", "default" => [])
+      expect(index["parameters"][4]["schema"])
+        .to eq("type" => "string", "enum" => %w[newest name price -price], "title" => "Sort", "default" => "newest")
+      expect(index["parameters"][7]["schema"])
+        .to eq("type" => "integer", "minimum" => 1, "maximum" => 100, "title" => "Per Page", "default" => 20)
+      expect(index.dig("responses", "200", "content", "application/json", "schema")).to eq("$ref" => "#/components/schemas/Shop.ItemPageResponse")
+      expect(index.dig("responses", "200", "headers")).to eq("X-Request-ID" => { "required" => true, "schema" => { "type" => "string" } })
+      expect(index).not_to include("security") # public: no CurrentUser
+      expect(doc.dig("paths", "/items/{id}", "patch", "security"))
+        .to eq([{ "APIKeyCookie" => ["items"] }, { "OAuth2PasswordBearer" => ["items"] }, { "APIKeyHeader" => ["items"] }])
+      expect(doc.dig("paths", "/items/{id}", "patch", "responses").keys).to eq(%w[200 401 403 404 409 422 500 503])
+      expect(doc.dig("paths", "/auth/login", "post", "responses", "429", "headers"))
+        .to eq("Retry-After" => { "required" => true, "schema" => { "type" => "integer" } })
+
+      place = doc.dig("paths", "/orders", "post")
+      expect(place.dig("responses", "409", "content", "application/json", "schema"))
+        .to eq("$ref" => "#/components/schemas/Error_out_of_stock") # named by the error's code
+      expect(place["operationId"]).to eq("orders_create") # ShopApp[generate_unique_id:]
+      expect(doc.dig("components", "schemas", "Shop.OrderResponse", "properties", "lines"))
+        .to eq("type" => "array", "items" => { "$ref" => "#/components/schemas/Shop.OrderLineResponse" }, "title" => "Lines")
+      expect(doc.dig("components", "schemas", "Shop.CategoryTreeResponse", "properties", "children", "items"))
+        .to eq("$ref" => "#/components/schemas/Shop.CategoryTreeResponse") # recursive
+
+      create = doc.dig("paths", "/items", "post")
+      expect(create.dig("requestBody", "content", "application/json", "schema"))
+        .to eq("$ref" => "#/components/schemas/Shop.CreateItemRequest")
+      expect(create.dig("responses", "201", "headers", "Location")).to eq("required" => true, "schema" => { "type" => "string" })
+      expect(doc.dig("components", "schemas", "Shop.CreateItemRequest", "properties", "category_id"))
+        .to eq("type" => %w[integer null], "title" => "Category Id", "default" => nil)
+      expect(doc.dig("paths", "/items/{id}", "delete", "responses", "204")).to eq("description" => "No Content")
+      expect(doc.dig("paths", "/items/{id}/image", "put", "requestBody", "content").keys).to eq(["multipart/form-data"])
+    end
+
+    it "groups errors that share a status with oneOf" do
+      out = Models.build(v: ANY)
+      stub_const("AError", Class.new(R::HTTPError) { status 409 })
+      stub_const("BError", Class.new(R::HTTPError) do
+        status 409
+        headers "X-Why" => String
+
+        Field(String)
+        attr_reader :why
+      end)
+      klass = endpoint do
+        Get "/x"
+        Output out
+        Raises [AError, BError]
+        define_method(:x) { { v: 1 } }
+      end
+      conflict = build(klass, info: { title: "T", version: "1" }).openapi.dig("paths", "/x", "get", "responses", "409")
+      expect(conflict.dig("content", "application/json", "schema", "oneOf"))
+        .to eq([{ "$ref" => "#/components/schemas/ErrorOut" }, { "$ref" => "#/components/schemas/Error_b" }])
+      doc = build(klass, info: { title: "T", version: "1" }).openapi
+      expect(doc.dig("components", "schemas", "Error_b")).to eq(
+        "type" => "object", "title" => "BError",
+        "properties" => { "code" => { "const" => "b" }, "message" => { "type" => "string" }, "why" => { "type" => "string", "title" => "Why" } },
+        "required" => %w[code message why]
+      )
+      expect(conflict["headers"]).to eq("X-Why" => { "required" => false, "schema" => { "type" => "string" } })
+    end
+
+    describe "serving" do
+      it "serves /openapi.json with the mount point as server" do
+        plain = request(app, :get, "/openapi.json")
+        expect(body_of(plain)).to eq(JSON.parse(JSON.generate(app.openapi)))
+        mounted = request(app, :get, "/openapi.json", env: { "SCRIPT_NAME" => "/api" })
+        expect(body_of(mounted)["servers"]).to eq([{ "url" => "/api" }])
+      end
+
+      it "serves Swagger UI at /docs unless docs_url: nil" do
+        docs = request(app, :get, "/docs", env: { "SCRIPT_NAME" => "/api" })
+        expect(docs.headers["content-type"]).to eq("text/html; charset=utf-8")
+        # Script-safe JSON: json 3.3 writes "<" as \u003c, older versions "/" as "\/"
+        url, redirect = ["/api/openapi.json", "/api/docs/oauth2-redirect"].map { |text| JSON.generate(text, script_safe: true) }
+        expect(docs.body).to include("swagger-ui-dist@5", %("url":#{url}), "oauth2RedirectUrl: window.location.origin + #{redirect}",
+                                     "<title>Shop API</title>")
+        hidden = Shop::ShopApp[docs_url: nil].new
+        expect(request(hidden, :get, "/docs").status).to eq(404)
+      end
+    end
+  end
+end

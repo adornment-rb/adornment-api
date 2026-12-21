@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  specs:
+    name: Ruby ${{ matrix.ruby }} / Rack ${{ matrix.rack }}${{ matrix.yjit && ' / YJIT' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ["3.3", "3.4", "4.0"]
+        rack: ["3"]
+        yjit: [false]
+        include:
+          - { ruby: "3.4", rack: "3", yjit: true }
+          - { ruby: "4.0", rack: "3", yjit: true }
+          - { ruby: "3.3", rack: "2", yjit: false }
+          - { ruby: "4.0", rack: "2", yjit: false }
+    env:
+      RUBYOPT: ${{ matrix.yjit && '--yjit' || '' }}
+      BUNDLE_GEMFILE: ${{ matrix.rack == '2' && 'gemfiles/rack2.gemfile' || 'Gemfile' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: Specs
+        run: bundle exec rspec
+
+  lint:
+    name: RuboCop and RBS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BUNDLE_WITH: tooling
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: true
+      - run: bundle exec rubocop
+      - run: bundle exec rbs -I sig -I rbs_stubs validate
+
+  installed-gem:
+    name: Installed gem
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+      # Builds and installs the gem (core, model and rack come from RubyGems), then serves a request
+      # and the docs page with no Bundler, -I or RUBYLIB: only the packaged files and the declared
+      # dependencies can load (a file missing from spec.files, or a gem only the Gemfile has, fails here).
+      - run: |
+          gem build adornment-api.gemspec --strict --output "$RUNNER_TEMP/adornment-api.gem"
+          gem install --no-document --install-dir "$RUNNER_TEMP/gems" "$RUNNER_TEMP/adornment-api.gem"
+          cd "$RUNNER_TEMP"
+          env -u BUNDLE_GEMFILE -u RUBYOPT -u RUBYLIB GEM_HOME="$RUNNER_TEMP/gems" GEM_PATH="$RUNNER_TEMP/gems" ruby -e '
+            require "adornment/api"
+            require "rack/mock"
+            home = File.realpath(ENV.fetch("GEM_HOME"))
+            files = $LOADED_FEATURES.grep(%r{/adornment/})
+            outside = files.reject { |file| File.realpath(file).start_with?(home) }
+            abort "loaded from outside the installed gems: #{outside}" unless outside.empty?
+            class PingOut
+              include Adornment::Model[]
+              Field Adornment::Model::Boolean
+              attr_reader :ok
+            end
+            class PingEndpoint
+              include Adornment::API::Endpoint
+              Get "/ping"
+              Output PingOut
+              def ping = { ok: true }
+            end
+            class CheckApp < Adornment::API::App[info: { title: "Check", version: "1" }, strict: true]
+              mount PingEndpoint
+            end
+            app = Rack::MockRequest.new(CheckApp.new)
+            ping = app.get("/ping")
+            abort "GET /ping: #{ping.status} #{ping.body}" unless ping.status == 200 && ping.body == %q({"ok":true})
+            docs = app.get("/docs")
+            abort "GET /docs: #{docs.status}" unless docs.status == 200
+            puts "adornment-api #{Adornment::API::VERSION}: /ping and /docs served; #{files.size} adornment files, all from the installed gems"
+          '

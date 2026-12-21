@@ -1,0 +1,721 @@
+# Public API of adornment-api. Internals (Compiler, OpenAPI, most of Runtime) are not described.
+module Adornment
+  module API
+    VERSION: String
+    JSON_TYPE: String
+    STATUS_REASONS: Hash[Integer, String]
+
+    type rack_response = [Integer, Hash[String, untyped], untyped]
+    type schema = untyped
+
+    VERB_TYPES: Hash[String, untyped]
+    ROUTE_METHODS: Hash[Symbol, String]
+    ROUTE_TYPES: Array[untyped]
+
+    class RouteInfo < Data
+      attr_reader endpoint: Class
+      attr_reader name: Symbol
+      attr_reader verb: String
+      attr_reader path: String
+      attr_reader tags: Array[String]
+      def self.new: (endpoint: Class, name: Symbol, verb: String, path: String, tags: Array[String]) -> instance
+    end
+
+    def self.generate_unique_id: (RouteInfo route) -> String
+    def self.title: (String text) -> String
+    def self.field_title: (String | Symbol name) -> String
+    def self.declared_endpoints: () -> Array[Module]
+
+    # `Output OneOf[A, B]`
+    class OneOf < Data
+      attr_reader schemas: Array[schema]
+      def self.[]: (*schema schemas) -> OneOf
+    end
+
+    # `Output Redirect, status: 301`
+    module Redirect
+    end
+
+    # Not a Ruby constant: the shape shared by Get, Post, Put, Patch, Delete, Head and Options
+    # (adornment-core method annotation types).
+    class RouteAnnotation
+      include Adornment::Annotation
+      extend Adornment::Core::TypeMethods
+
+      attr_reader path: String
+      def initialize: (String path) -> void
+    end
+
+    class Get < RouteAnnotation
+    end
+
+    class Post < RouteAnnotation
+    end
+
+    class Put < RouteAnnotation
+    end
+
+    class Patch < RouteAnnotation
+    end
+
+    class Delete < RouteAnnotation
+    end
+
+    class Head < RouteAnnotation
+    end
+
+    class Options < RouteAnnotation
+    end
+
+    # `Route %i[get post], "/path"` (repeatable)
+    class Route
+      include Adornment::Annotation
+      extend Adornment::Core::TypeMethods
+
+      attr_reader methods: Array[Symbol]
+      attr_reader path: String
+      def initialize: (Symbol | Array[Symbol] methods, String path) -> void
+    end
+
+    # `Operation summary:, description:, id:, tags:, deprecated:, hidden:, extra:, dependencies:`
+    class Operation
+      include Adornment::Annotation
+      extend Adornment::Core::TypeMethods
+
+      attr_reader summary: String?
+      attr_reader description: String?
+      attr_reader id: String?
+      attr_reader tags: Array[String]
+      attr_reader deprecated: bool
+      attr_reader hidden: bool
+      attr_reader extra: Hash[String | Symbol, untyped]
+      attr_reader dependencies: Array[Security::dependency_entry]
+      def initialize: (?summary: String?, ?description: String?, ?id: String?, ?tags: Array[String], ?deprecated: bool,
+                     ?hidden: bool, ?extra: Hash[String | Symbol, untyped],
+                     ?dependencies: Array[Security::dependency_entry]) -> void
+    end
+
+    # `Output Schema, status: 200, headers: {}, type: nil, selection: false`
+    # (repeatable, one per status)
+    class Output
+      include Adornment::Annotation
+      extend Adornment::Core::TypeMethods
+
+      attr_reader schema: untyped
+      attr_reader status: Integer
+      attr_reader headers: Hash[String, Class]
+      attr_reader type: String?
+      attr_reader selection: bool
+      attr_reader casing: Casing::style?
+      def initialize: (untyped schema, ?status: Integer, ?headers: Hash[String, Class], ?type: String?,
+                     ?selection: bool, ?casing: Casing::style?) -> void
+    end
+
+    # Key casing of JSON bodies (`App[casing:]`, `Output ..., casing:`, `Body[..., casing:]`,
+    # `Query[Model, casing:]`), compiled by adornment-model (`Adornment::Model::Casing`).
+    module Casing
+      type style = :declared | :snake | :camel | :pascal | :kebab
+
+      STYLES: Array[style]
+      PATTERNS: Hash[Symbol, String]
+      def self.convert: (String | Symbol name, Symbol casing) -> String
+      def self.problem: (untyped value) -> String?
+      def self.resolve: (Symbol? value, Symbol? default) -> Symbol?
+    end
+
+    # `Raises ErrorA, ErrorB`
+    class Raises
+      include Adornment::Annotation
+      extend Adornment::Core::TypeMethods
+
+      attr_reader errors: singleton(HTTPError) | Array[singleton(HTTPError)]
+      def initialize: (singleton(HTTPError) | Array[singleton(HTTPError)] errors) -> void
+      def self.errors_of: (Raises? annotation) -> Array[singleton(HTTPError)]
+    end
+
+    # `Params name: Marker[...], ...`: the parameter declaration of the next method, an
+    # adornment-core method annotation.
+    class Params
+      include Adornment::Annotation
+      extend Adornment::Core::TypeMethods
+
+      attr_reader parameters: Hash[Symbol, Marker]
+      def initialize: (**Marker | Parameters::marker_type parameters) -> void
+      def []: (Symbol name) -> Marker?
+      def names: () -> Array[Symbol]
+      def validate: (untyped site) -> void
+    end
+
+    # A method's signature does not match its `Params`.
+    class SignatureError < Error
+    end
+
+    # The parameter types (adornment-model's).
+    module Boolean = Adornment::Model::Boolean
+    module Optional = Adornment::Model::Optional
+    module List = Adornment::Model::List
+    module Any = Adornment::Model::Any
+
+    # The schema adapter of adornment-model classes.
+    class ModelAdapter
+      MODEL_MESSAGE: String
+      def self.handles?: (untyped schema) -> bool
+      def self.issue: (Adornment::Model::Error error, ?Array[untyped] prefix) -> Schema::Issue
+      attr_reader model: Class
+      attr_reader direction: :input | :output
+      def self.cased: (Class model, Symbol casing) -> untyped
+      attr_reader casing: Symbol?
+      def initialize: (Class model, ?(:input | :output) direction, ?json: bool, ?casing: Symbol?) -> void
+      def reader: () -> untyped
+      def for_input: (:text | :json transport) -> ModelAdapter
+      def for_output: () -> ModelAdapter
+      def with_casing: (Symbol? casing) -> ModelAdapter
+      def validate: (untyped input) -> Schema::Result
+      def serialize: (untyped value) -> Schema::Result
+      def dump: (untyped value) -> Schema::Result
+      def json_schema: (?String? label) -> Hash[String, untyped]
+      def default_name: () -> String?
+      def identity: () -> (Class | [Class, Symbol])
+      def model_fields: () -> Array[[String, bool]]
+    end
+
+    # JSON:API documents (`Output JSONAPI[Resource]`, `Output JSONAPI[[Resource]]`, `Body[JSONAPI[Resource]]`).
+    module JSONAPI
+      MEDIA_TYPE: String
+      SELECTION_KEY: String
+
+      class Error < API::Error
+      end
+
+      class InvalidSelection < Error
+      end
+
+      class MissingIncludedData < Error
+      end
+
+      class ConflictError < Error
+      end
+
+      # A resource declaration: `include Adornment::API::JSONAPI::Resource[type: "articles"]`.
+      class Declaration < Data
+        attr_reader type: String
+        attr_reader id: Symbol
+        attr_reader id_attribute: bool
+        attr_reader meta: Class?
+      end
+
+      class Resource < Module
+        def self.[]: (type: String, ?id: Symbol, ?id_attribute: bool, ?meta: Class?) -> Resource
+        attr_reader declaration: Declaration
+      end
+
+      # A JSON:API document: an Output schema, or (one resource) the type of a `Body`.
+      class Document < Data
+        attr_reader schema: Class | Array[Class]
+        attr_reader lenient: bool
+        attr_reader meta: Class?
+        def self.new: (schema: Class | Array[Class], ?lenient: bool, ?meta: Class?) -> instance
+      end
+
+      # Validated `include` paths and sparse fieldsets.
+      class Selection < Data
+        attr_reader include: Hash[Symbol, untyped]
+        attr_reader fields: Hash[String, Array[String]]?
+        def include?: () -> bool
+      end
+
+      def self.[]: (Class | Array[Class] schema, ?lenient: bool, ?meta: Class?) -> Document
+
+      class Response < Data
+        attr_reader data: untyped
+        attr_reader meta: untyped
+        attr_reader include: (String | Array[String])?
+        attr_reader fields: Hash[untyped, untyped]?
+        attr_reader resource_meta: Hash[String, untyped]?
+        attr_reader conflicts: Symbol?
+        def self.new: (data: untyped, ?meta: untyped, ?include: (String | Array[String])?, ?fields: Hash[untyped, untyped]?,
+                       ?resource_meta: Hash[String, untyped]?, ?conflicts: Symbol?) -> instance
+      end
+
+      def self.selection: (untyped request) -> Selection?
+      def self.reachable_members: (Class model, ?Symbol? casing) -> Hash[String, Array[String]]
+      def self.resource: (untyped klass) -> Declaration?
+      def self.errors: (Array[Hash[untyped, untyped]] errors, ?meta: Hash[untyped, untyped]?) -> Hash[Symbol, untyped]
+    end
+
+    # One structured validation error.
+    class ErrorDetail < Data
+      attr_reader type: String
+      attr_reader loc: Array[String | Integer]
+      attr_reader msg: String
+      attr_reader input: untyped
+      attr_reader ctx: Hash[Symbol, untyped]?
+      def self.new: (type: String, loc: Array[String | Integer], msg: String, ?input: untyped, ?ctx: Hash[Symbol, untyped]?) -> instance
+    end
+
+    # Raised by actions and dependencies to answer with the validation error response.
+    class RequestValidationError < HTTPError
+      attr_reader details: Array[ErrorDetail]
+      def self.new: (details: Array[ErrorDetail]) -> instance
+    end
+
+    class BadRequest < HTTPError
+    end
+
+    class NotFound < HTTPError
+    end
+
+    class MethodNotAllowed < HTTPError
+    end
+
+    class NotAcceptable < HTTPError
+    end
+
+    class UnsupportedMediaType < HTTPError
+    end
+
+    class InternalError < HTTPError
+    end
+
+    # `ExceptionHandler(ExceptionType, ReturnType | [ReturnTypes])` above a method of an
+    # {ErrorHandlers} class.
+    class ExceptionHandler
+      attr_reader exception: Module
+      attr_reader returns: singleton(HTTPError) | Array[singleton(HTTPError)]
+      def initialize: (Module exception, singleton(HTTPError) | Array[singleton(HTTPError)] returns) -> void
+      def return_types: () -> Array[singleton(HTTPError)]
+    end
+
+    module ErrorHandlers
+    end
+
+    # The validation plugin protocol.
+    module Validation
+      class ParameterInfo < Data
+        attr_reader name: Symbol
+        attr_reader kind: Symbol
+        attr_reader wire: String?
+        attr_reader type: untyped
+        attr_reader nilable: bool
+        attr_reader options: Hash[Symbol, untyped]
+        attr_reader owner: String
+      end
+
+      class Unsupported < Error
+      end
+
+      interface _Plugin
+        def compile: (ParameterInfo parameter) -> (^(untyped value) -> Array[Schema::Issue]?)?
+      end
+    end
+
+    # Internal: the shared behavior of the markers (immutable value objects of adornment-api).
+    module Marker
+      ABSENT: Object
+
+      module ClassMethods
+        def []: (*untyped arguments, **untyped options) -> untyped
+        def short_name: () -> String
+      end
+
+      def parameter_kind: () -> Symbol
+      def provided?: (Symbol field) -> bool
+      def options: () -> Hash[Symbol, untyped]
+      def ==: (untyped other) -> bool
+      def eql?: (untyped other) -> bool
+      def hash: () -> Integer
+      def inspect: () -> String
+    end
+
+    # Not a Ruby constant: the shape shared by the markers (named plain classes including
+    # {Marker}, each with its own explicit initializer and field lists).
+    class MarkerAnnotation
+      include Marker
+      extend Marker::ClassMethods
+
+      ARGUMENTS: Array[Symbol]
+      OPTIONS: Array[Symbol]
+
+      def self.[]: (*untyped arguments, **untyped options) -> instance
+      def self.parameter_kind: () -> Symbol
+      def type: () -> untyped
+    end
+
+    # The markers, declared inside `Params`.
+    module Parameters
+      type marker_type = singleton(MarkerAnnotation)
+
+      class Path < MarkerAnnotation
+      end
+
+      class Query < MarkerAnnotation
+      end
+
+      class Header < MarkerAnnotation
+      end
+
+      class Cookie < MarkerAnnotation
+      end
+
+      class Body < MarkerAnnotation
+      end
+
+      class Form < MarkerAnnotation
+      end
+
+      class Upload < MarkerAnnotation
+      end
+
+      class Request < MarkerAnnotation
+      end
+
+      class Response < MarkerAnnotation
+      end
+
+      class Dep < MarkerAnnotation
+      end
+
+      class SecurityScopes < MarkerAnnotation
+      end
+
+      Security: singleton(Adornment::API::Security)
+      UploadFile: singleton(Adornment::API::UploadFile)
+      Boolean: singleton(Adornment::Model::Boolean)
+      Optional: singleton(Adornment::Model::Optional)
+      List: singleton(Adornment::Model::List)
+      Any: singleton(Adornment::Model::Any)
+    end
+
+    module EndpointConfig
+      class Config < Data
+        attr_reader prefix: String?
+        attr_reader tags: Array[String]
+        attr_reader raises: Array[Class]
+        attr_reader dependencies: Array[Security::dependency_entry]
+      end
+
+      class Builder < Module
+        attr_reader config: Config
+      end
+    end
+
+    # `include Adornment::API::Deps[]`: dependency classes with declared constructor parameters.
+    module Deps
+      def self.[]: () -> singleton(Base)
+
+      module Base
+        include Parameters
+        include Deps
+      end
+    end
+
+    module Endpoint
+      include Parameters
+
+      OneOf: singleton(Adornment::API::OneOf)
+      Redirect: singleton(Adornment::API::Redirect)
+
+      def self.[]: (?prefix: String, ?tags: Array[String], ?raises: Array[Class],
+                    ?dependencies: Array[Security::dependency_entry]) -> EndpointConfig::Builder
+      def self.configs: (Class klass) -> Array[EndpointConfig::Config]
+    end
+
+    class UploadFile
+      attr_reader filename: String?
+      attr_reader content_type: String?
+      attr_reader headers: String?
+      attr_reader io: IO
+      def initialize: (filename: String?, content_type: String?, headers: String?, io: IO) -> void
+      def size: () -> Integer
+      def read: (?Integer? length) -> String?
+      def seek: (Integer offset) -> Integer
+      def rewind: () -> Integer
+    end
+
+    # The response an action shapes (injected for `Response`).
+    class Response
+      attr_reader status: Integer
+      attr_reader headers: Headers
+      def status=: (Integer code) -> Integer
+      def set_cookie: (String | Symbol name, String | Hash[Symbol, untyped] value) -> void
+      def delete_cookie: (String | Symbol name, ?Hash[Symbol, untyped] options) -> void
+    end
+
+    class Headers < Hash[String, untyped]
+      def self.from: (Hash[untyped, untyped] hash) -> Headers
+    end
+
+    class Error < Adornment::Error
+    end
+
+    class RegistryError < Error
+      attr_reader problems: Array[String]
+      def initialize: (Array[String] problems) -> void
+    end
+
+    class ResponseValidationError < Error
+    end
+
+    class UndeclaredError < Error
+    end
+
+    class UndeclaredHeaderError < Error
+    end
+
+    # An error an action may raise; also an adornment-model class (its fields are `Field`s).
+    class HTTPError < Error
+      def self.status: (?Integer code) -> Integer?
+      def self.headers: (?Hash[String, Class] spec) -> Hash[String, Class]
+      def self.headers_spec: () -> Hash[String, Class]
+      def self.code: (?String value) -> String
+      def self.title: (?String value) -> String
+      def self.from: (Module exception) ?{ (Exception) -> Hash[Symbol, untyped] } -> nil
+      def self.exception: (?String? detail) -> instance
+      def self.new: (**untyped fields) -> instance
+
+      attr_accessor __api_origin: Exception?
+      def status: () -> Integer?
+      def code: () -> String
+      def title: () -> String
+      def detail: () -> String
+      def headers: () -> Hash[String, untyped]
+      def source: () -> Array[Symbol | String | Integer]?
+      def meta: () -> Hash[Symbol, untyped]
+      def at: (*Symbol | String | Integer path) -> self
+      def with_detail: (String text) -> self
+      def with_headers: (Hash[String, untyped] values) -> self
+    end
+
+    module Schema
+      class Issue < Data
+        attr_reader type: String
+        attr_reader path: Array[Symbol | Integer]
+        attr_reader message: String
+        attr_reader input: untyped
+        attr_reader ctx: Hash[Symbol, untyped]?
+        def self.new: (type: String, path: Array[Symbol | Integer], message: String, input: untyped,
+                       ?ctx: Hash[Symbol, untyped]?) -> instance
+      end
+
+      class Result < Data
+        attr_reader value: untyped
+        attr_reader issues: Array[Issue]
+        def self.new: (value: untyped, issues: Array[Issue]) -> instance
+        def success?: () -> bool
+      end
+
+      interface _Adapter
+        def validate: (untyped input) -> Result
+        def dump: (untyped value) -> Result
+        def json_schema: (?String? label) -> Hash[String, untyped]
+        def default_name: () -> String?
+        def identity: () -> untyped
+      end
+
+      def self.adapters: () -> Hash[Module, untyped]
+      def self.register: (Module klass, untyped adapter) -> void
+      def self.build: (schema) -> _Adapter?
+    end
+
+    class Security < MarkerAnnotation
+      type dependency_entry = Class | Scheme | Requirement
+
+      class Requirement < Data
+        attr_reader dependency: Class | Scheme
+        attr_reader scopes: Array[String]
+      end
+
+      class SecurityScopes < Data
+        attr_reader scopes: Array[String]
+        def self.new: (scopes: Array[String]) -> instance
+        def scope_str: () -> String
+      end
+
+      class NotAuthenticated < HTTPError
+        def self.exception: (?String? challenge) -> instance
+        def challenge: () -> String?
+      end
+
+      def self.scoped: (Class | Scheme dependency, scopes: Array[String]) -> Requirement
+
+      class Scheme
+        attr_reader scheme_name: String
+        attr_reader description: String?
+        attr_reader auto_error: bool
+        attr_reader openapi: Hash[String, untyped]
+        attr_reader challenge: String
+        def call: (::Rack::Request request) -> untyped
+      end
+
+      class APIKey < Scheme
+        def initialize: (name: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+      end
+
+      class APIKeyHeader < APIKey
+      end
+
+      class APIKeyQuery < APIKey
+      end
+
+      class APIKeyCookie < APIKey
+      end
+
+      class HTTPBasicCredentials < Data
+        attr_reader username: String
+        attr_reader password: String
+        def self.new: (username: String, password: String) -> instance
+      end
+
+      class HTTPAuthorizationCredentials < Data
+        attr_reader scheme: String
+        attr_reader credentials: String
+        def self.new: (scheme: String, credentials: String) -> instance
+      end
+
+      class HTTPBase < Scheme
+        def initialize: (scheme: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+      end
+
+      class HTTPBasic < HTTPBase
+        attr_reader realm: String?
+        def initialize: (?realm: String?, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+      end
+
+      class HTTPBearer < HTTPBase
+        def initialize: (?bearer_format: String?, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+      end
+
+      class HTTPDigest < HTTPBase
+        def initialize: (?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+      end
+
+      class OAuth2 < Scheme
+        def initialize: (?flows: Hash[Symbol, Hash[Symbol, untyped]], ?scheme_name: String?, ?description: String?,
+                         ?auto_error: bool) -> void
+      end
+
+      class OAuth2PasswordBearer < OAuth2
+        def initialize: (token_url: String, ?scopes: Hash[String, String], ?refresh_url: String?, ?scheme_name: String?,
+                         ?description: String?, ?auto_error: bool) -> void
+      end
+
+      class OAuth2AuthorizationCodeBearer < OAuth2
+        def initialize: (authorization_url: String, token_url: String, ?refresh_url: String?, ?scopes: Hash[String, String],
+                         ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+      end
+
+      class OpenIdConnect < Scheme
+        def initialize: (open_id_connect_url: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+      end
+
+      class OAuth2PasswordRequestForm
+        include Deps::Base
+        attr_reader grant_type: String?
+        attr_reader username: String
+        attr_reader password: String
+        attr_reader scopes: Array[String]
+        attr_reader client_id: String?
+        attr_reader client_secret: String?
+        def initialize: (?grant_type: String?, username: String, password: String, ?scope: String, ?client_id: String?,
+                         ?client_secret: String?) -> void
+      end
+
+      class OAuth2PasswordRequestFormStrict < OAuth2PasswordRequestForm
+      end
+    end
+
+    class App
+      class Config < Data
+        attr_reader info: Hash[Symbol, String]?
+        attr_reader servers: Array[Hash[Symbol, String]]?
+        attr_reader tag_docs: Hash[String, String]
+        attr_reader strict: bool?
+        attr_reader lint: bool?
+        attr_reader openapi_url: String?
+        attr_reader docs_url: String?
+        attr_reader swagger_ui_oauth2_redirect_url: String?
+        attr_reader dependencies: Array[Security::dependency_entry]
+        attr_reader generate_unique_id: ^(RouteInfo) -> String
+        attr_reader validators: Array[Validation::_Plugin]
+        attr_reader error_handlers: Array[Class]
+        attr_reader error_renderer: Symbol | Runtime::Renderers::_Renderer
+        attr_reader casing: Casing::style
+        def strict?: () -> bool
+        def casing_style: () -> Symbol?
+        def lint?: () -> bool
+        def info_for: (Class app_class) -> Hash[Symbol, String]
+        def renderer: () -> Runtime::Renderers::_Renderer
+      end
+
+      class Mount < Data
+        attr_reader endpoint: Class
+        attr_reader at: String?
+        attr_reader tags: Array[String]
+      end
+
+      def self.[]: (?info: Hash[Symbol, String], ?servers: Array[Hash[Symbol, String]], ?tag_docs: Hash[String, String],
+                    ?strict: bool, ?lint: bool, ?openapi_url: String?, ?docs_url: String?,
+                    ?swagger_ui_oauth2_redirect_url: String?, ?dependencies: Array[Security::dependency_entry],
+                    ?generate_unique_id: ^(RouteInfo) -> String, ?validators: Array[Validation::_Plugin],
+                    ?error_handlers: Array[Class], ?error_renderer: Symbol | Runtime::Renderers::_Renderer,
+                    ?json_api_negotiation: bool, ?casing: Casing::style) -> singleton(App)
+      def self.config: () -> Config
+      def self.mounts: () -> Array[Mount]
+      def self.stubs: () -> Hash[Class | Security::Scheme, untyped]
+      def self.mount: (*Class endpoints, ?at: String?, ?tags: Array[String]) -> nil
+      def self.stub: (Class | Security::Scheme klass, untyped object) -> nil
+      def self.unstub: (Class | Security::Scheme klass) -> nil
+
+      attr_reader operations: Array[Runtime::Handler]
+      attr_reader openapi: Hash[String, untyped]?
+
+      def initialize: () -> void
+      def call: (Hash[String, untyped] env) -> rack_response
+    end
+
+    module Runtime
+      class Location < Data
+        attr_reader in: Symbol
+        attr_reader path: Array[String | Integer]
+      end
+
+      # What a renderer reads about the request an error answers.
+      class ErrorContext
+        attr_reader env: Hash[String, untyped]
+        def location: (Array[Symbol | String | Integer]? source) -> Location?
+        def detail_location: (Array[String | Integer] loc) -> Location?
+        def in_body?: (Location location) -> bool
+      end
+
+      module Renderers
+        interface _Renderer
+          def render: (HTTPError error, Headers headers, ErrorContext? context) -> rack_response
+          def needs_context?: (HTTPError error) -> bool
+          def content_type: () -> String
+          def fallback: () -> rack_response
+          def openapi_ref: (singleton(HTTPError) klass, untyped components) -> Hash[String, untyped]
+          def openapi_body: (Array[Hash[String, untyped]] refs) -> Hash[String, untyped]
+        end
+
+        BY_NAME: Hash[Symbol, _Renderer]
+        INTERFACE: Array[Symbol]
+        def self.meta: (HTTPError error, Symbol? casing) -> Hash[Symbol, untyped]
+      end
+
+      # A compiled operation (read-only; `App#operations`).
+      class Handler
+        attr_reader endpoint: Class
+        attr_reader method_name: Symbol
+        attr_reader verb: String
+        attr_reader operation_id: String
+        attr_reader metadata: Operation
+        attr_reader tags: Array[String]
+        attr_reader label: String
+        def path: () -> String
+        def default_status: () -> Integer
+        def statuses: () -> Array[Integer]
+        def outputs: () -> Hash[Integer, untyped]
+      end
+    end
+  end
+end

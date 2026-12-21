@@ -1,0 +1,218 @@
+# frozen_string_literal: true
+
+module Adornment
+  module API
+    class Compiler
+      # The dependency graph of an app, read and compiled when the app is built.
+      #
+      # - `Dep[SomeClass]` is `SomeClass.new(**resolved)`. A constructor with parameters declares
+      #   all of them with `Params`, read like an action's (its Ruby defaults are ignored: every
+      #   keyword is passed); a constructor without parameters (`Object#initialize` included) is
+      #   called with none and needs no `Params`.
+      # - `Dep[SCHEME]` / `Security[SCHEME]` is the value a security scheme extracts.
+      # - A stub (`App.stub`) replaces a class or scheme everywhere; its constructor is not read.
+      # - `Raises` above a dependency's `def initialize` declares what its constructor raises.
+      # - Problems name the full path: `ItemsEndpoint#show -> ItemRepository -> Store#initialize: ...`.
+      #
+      # Constructors are read level by level with {Signatures.read} (reflection only).
+      class Dependencies
+        NONE = Runtime::NONE
+        NO_SOLO = {}.compare_by_identity.freeze
+
+        class << self
+          # The cache keys reached by exactly one cached node of an operation's roots.
+          # @param roots [Array<Runtime::Node>]
+          # @return [Hash{Object => true}] compared by identity, as the request cache is
+          def solo_keys(roots)
+            counts = {}.compare_by_identity
+            pending = roots.dup
+            until pending.empty?
+              node = pending.pop
+              counts[node.key] = (counts[node.key] || 0) + 1 if node.cached?
+              pending.concat(node.children)
+            end
+            solo = {}.compare_by_identity
+            counts.each { |key, count| solo[key] = true if count == 1 }
+            solo.freeze
+          end
+        end
+
+        # A class reached through `Dep[...]`/`Security[...]`, with its compiled constructor.
+        #
+        # @!attribute [r] params
+        #   @return [Array<Runtime::Param>] constructor parameters read from the request
+        # @!attribute [r] errors
+        #   @return [Array<Class>] `Raises` above its `def initialize`
+        # @!attribute [r] injected
+        #   @return [Array<Parameters::Injected>] `Request`, `Response` and `SecurityScopes`
+        # @!attribute [r] children
+        #   @return [Array<Parameters::DependencyRef>] its `Dep[...]`/`Security[...]` parameters
+        # @!attribute [r] needs
+        #   @return [Array<Class>] the classes its constructor depends on
+        Definition = Data.define(:klass, :params, :errors, :injected, :children, :needs) do
+          # @return [Boolean] whether its constructor takes `SecurityScopes`
+          def takes_scopes? = injected.any? { |i| i.kind == :security_scopes }
+        end
+
+        # @return [Hash{Class => Definition}]
+        attr_reader :definitions
+        # @return [Hash{Class, Security::Scheme => Object}]
+        attr_reader :stubs
+
+        # @param roots [Hash{Class, Security::Scheme => String}] what actions and `dependencies:` name => the first user
+        # @param problems [Array<String>] appended to
+        # @param validators [Array] validation plugins
+        # @param adapters [Adapters] the app's parameter casters
+        def initialize(roots, stubs:, problems:, adapters:, validators: NONE)
+          @stubs = stubs
+          @problems = problems
+          @adapters = adapters
+          @validators = validators
+          @definitions = {}
+          @paths = {} # class => the path it was first reached by
+          @schemes = roots.keys.grep(Security::Scheme)
+          read_all(roots.select { |target, _| target.is_a?(Class) }.transform_values { |label| [label] })
+          stubs.each_key do |target|
+            next if @paths.key?(target) || @schemes.include?(target)
+
+            problems << "stub #{name(target)}: nothing in the app uses Dep[#{name(target)}]"
+          end
+          check_cycles
+          @keys = {} # [class, scopes] => the one frozen key used for it
+          @uses_scopes = {}
+          @definitions.each_key { |klass| uses_scopes?(klass, []) }
+        end
+
+        # @return [Array<Class>] the classes reachable from `classes` (stubs excluded: they build nothing)
+        def closure(classes)
+          seen = []
+          stack = classes.dup
+          until stack.empty?
+            klass = stack.pop
+            next if seen.include?(klass) || @stubs.key?(klass) || !@definitions.key?(klass)
+
+            seen << klass
+            stack.concat(@definitions[klass].needs)
+          end
+          seen
+        end
+
+        # @return [Boolean] whether every class `classes` reach was read without problems
+        def known?(classes)
+          (classes + closure(classes).flat_map { |klass| @definitions[klass].needs })
+            .all? { |klass| @definitions.key?(klass) || @stubs.key?(klass) }
+        end
+
+        # The dependency `target` as reached by one declaration, with its own dependencies.
+        # @param solo [Hash{Object => true}] cache keys (by identity) that no other cached node of
+        #   the operation shares: resolved once per request anyway, so they skip the request cache
+        # @return [Runtime::Node]
+        def node(target, name: nil, parent_scopes: NONE, own_scopes: NONE, cache: true, stack: NONE, solo: NO_SOLO)
+          scopes = (parent_scopes + own_scopes).uniq.freeze
+          stubbed = @stubs.key?(target)
+          definition = target.is_a?(Class) && !stubbed && !stack.include?(target) ? @definitions[target] : nil
+          children = (definition&.children || NONE).map do |ref|
+            node(ref.target, name: ref.name, parent_scopes: scopes, own_scopes: ref.scopes, cache: ref.cache, stack: [*stack, target],
+                             solo: solo)
+          end.freeze
+          key = @uses_scopes[target] ? (@keys[[target, scopes.sort]] ||= [target, scopes.sort].freeze) : target
+          cache &&= !solo.key?(key)
+          # The documentation key includes scopes for schemes, scoped declarations, and classes
+          # that use scopes directly or through dependencies. This keeps distinct requirements visible.
+          scoped = !own_scopes.empty? || target.is_a?(Security::Scheme) || @uses_scopes[target] ||
+                   children.any? { |child| child.doc_key[1] }
+          common = { target: target, name: name, scopes: scopes, cache: cache, children: children, key: key,
+                     doc_key: [target, scoped ? scopes.sort : nil].freeze }
+          return Runtime::StubNode.new(value: @stubs[target], **common) if stubbed
+          return Runtime::SchemeNode.new(**common) if target.is_a?(Security::Scheme)
+
+          Runtime::ClassNode.new(reads: !definition.nil? && !definition.params.empty?,
+                                 injected: (definition&.injected || NONE).map { |i| [i.name, i.kind].freeze }.freeze, **common)
+        end
+
+        private
+
+        # Reads constructors breadth first: one {Signatures.read} call per level.
+        def read_all(queue)
+          until queue.empty?
+            batch = queue.reject { |klass, _| @paths.key?(klass) }
+            batch.each { |klass, path| @paths[klass] = path }
+            batch = batch.reject { |klass, _| @stubs.key?(klass) }
+            labels = batch.to_h { |klass, path| [klass, [*path, "#{name(klass)}#initialize"].join(" -> ")] }
+            report = Signatures.read(labels.map { |klass, label| [klass, :initialize, label] })
+            @problems.concat(report.problems)
+            queue = {}
+            batch.each do |klass, path|
+              errors = declared_errors(klass, labels[klass])
+              parameters = report.parameters[[klass, :initialize]] or next
+              compiled = parameters.map { |parameter| Parameters.compile(labels[klass], parameter, klass, @problems, @adapters, @validators) }
+              next unless compiled.all?
+
+              definition = define(klass, compiled, errors)
+              @definitions[klass] = definition
+              definition.children.each { |ref| @schemes << ref.target unless ref.target.is_a?(Class) }
+              definition.needs.each { |needed| queue[needed] ||= [*path, name(klass)] unless @paths.key?(needed) }
+            end
+          end
+        end
+
+        def define(klass, compiled, errors)
+          children = compiled.grep(Parameters::DependencyRef).freeze
+          Definition.new(klass: klass, params: compiled.grep(Runtime::Param).freeze, errors: errors,
+                         injected: compiled.grep(Parameters::Injected).freeze, children: children,
+                         needs: children.map(&:target).grep(Class).uniq.freeze)
+        end
+
+        # `Raises` above `def initialize`; anywhere else in a dependency class it is a problem.
+        def declared_errors(klass, label)
+          return NONE unless klass.include?(Deps)
+
+          begin
+            klass.verify_adornments!
+          rescue Adornment::LeftoverAnnotations => e
+            @problems << "#{label}: #{e.message}"
+          end
+          declared = klass.annotated_with(Raises)
+          (declared.keys - [:initialize]).each do |method|
+            @problems << "#{name(klass)}##{method}: Raises in a dependency class goes above def initialize"
+          end
+          Raises.errors_of(declared[:initialize])
+        end
+
+        # Whether `klass` takes `SecurityScopes`, itself or through a dependency it builds.
+        def uses_scopes?(klass, stack)
+          return @uses_scopes[klass] if @uses_scopes.key?(klass)
+
+          definition = @definitions[klass]
+          return false if definition.nil? || @stubs.key?(klass) || stack.include?(klass)
+
+          @uses_scopes[klass] = definition.takes_scopes? || definition.needs.any? { |needed| uses_scopes?(needed, [*stack, klass]) }
+        end
+
+        def check_cycles
+          reported = []
+          @paths.each_key do |root|
+            cycle = find_cycle(root, [])
+            next unless cycle && reported.none? { |known| known.sort_by(&:object_id) == cycle.uniq.sort_by(&:object_id) }
+
+            reported << cycle.uniq
+            @problems << "dependency cycle: #{[*@paths[cycle.first], *cycle.map { |k| name(k) }].join(' -> ')}"
+          end
+        end
+
+        def find_cycle(klass, stack)
+          return stack[stack.index(klass)..] + [klass] if stack.include?(klass)
+          return nil if @stubs.key?(klass) || !@definitions.key?(klass)
+
+          @definitions[klass].needs.each do |needed|
+            found = find_cycle(needed, stack + [klass])
+            return found if found
+          end
+          nil
+        end
+
+        def name(target) = target.is_a?(Module) ? target.name || target.inspect : target.inspect
+      end
+    end
+  end
+end

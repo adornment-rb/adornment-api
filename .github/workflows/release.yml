@@ -1,0 +1,65 @@
+# Publishes adornment-api to RubyGems when a version tag (v0.1.0) is pushed.
+#
+# Uses RubyGems trusted publishing (OIDC), so no API key is stored in the repository. Once, on
+# rubygems.org: Profile > Trusted publishers (a pending publisher before the first release) >
+# repository adornment-rb/adornment-api, workflow release.yml, environment release.
+# A new gem also needs the owning account's ID, shown on that Pending Trusted Publishers page, in
+# the release environment's variable RUBYGEMS_OWNER_ID. Unset, it is not sent, so it can be
+# deleted after the first push.
+#
+# adornment-core and adornment-model must be on RubyGems first: this gem depends on both.
+#
+# To release: bump Adornment::API::VERSION, date the CHANGELOG entry, commit, then
+#   git tag v0.1.0 && git push origin v0.1.0
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  specs:
+    name: Ruby ${{ matrix.ruby }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        ruby: ["3.3", "3.4", "4.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - run: bundle exec rspec
+
+  publish:
+    needs: specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+      - name: Tag matches the gem version
+        run: |
+          version=$(ruby -r ./lib/adornment/api/version -e 'print Adornment::API::VERSION')
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "tag $GITHUB_REF_NAME != v$version"; exit 1; }
+          grep -q "^## $version " CHANGELOG.md || { echo "CHANGELOG.md has no $version entry"; exit 1; }
+      - uses: rubygems/configure-rubygems-credentials@v2.2.0
+        with:
+          owner: ${{ vars.RUBYGEMS_OWNER_ID }} # needed only for the first push of a new gem
+      - name: Build and push
+        run: |
+          gem build adornment-api.gemspec --strict --output adornment-api.gem
+          gem push adornment-api.gem

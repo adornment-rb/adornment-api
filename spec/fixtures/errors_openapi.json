@@ -1,0 +1,550 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Errors",
+    "version": "1"
+  },
+  "paths": {
+    "/items/{id}": {
+      "get": {
+        "operationId": "show_items__id__get",
+        "tags": [
+          "Orders"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorsFixture.OrderOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/vnd.api+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Error_item_not_found"
+                      }
+                    }
+                  },
+                  "required": [
+                    "errors"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/vnd.api+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Error_validation_failed"
+                      }
+                    }
+                  },
+                  "required": [
+                    "errors"
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/vnd.api+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Error_internal_server_error"
+                      }
+                    }
+                  },
+                  "required": [
+                    "errors"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders": {
+      "post": {
+        "operationId": "create_orders_post",
+        "tags": [
+          "Orders"
+        ],
+        "parameters": [
+          {
+            "name": "fail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "title": "Fail",
+              "default": null
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ErrorsFixture.OrderIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorsFixture.OrderOut"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "Payment Required",
+            "content": {
+              "application/vnd.api+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/Error_card_declined"
+                          },
+                          {
+                            "$ref": "#/components/schemas/Error_payment_unavailable"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "errors"
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "required": false,
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/vnd.api+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Error_out_of_stock"
+                      }
+                    }
+                  },
+                  "required": [
+                    "errors"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/vnd.api+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Error_validation_failed"
+                      }
+                    }
+                  },
+                  "required": [
+                    "errors"
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/vnd.api+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Error_internal_server_error"
+                      }
+                    }
+                  },
+                  "required": [
+                    "errors"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error_card_declined": {
+        "type": "object",
+        "title": "CardDeclined",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "402"
+          },
+          "code": {
+            "const": "card_declined"
+          },
+          "title": {
+            "const": "Card declined"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "pointer": {
+                "type": "string"
+              },
+              "parameter": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "title"
+        ]
+      },
+      "Error_internal_server_error": {
+        "type": "object",
+        "title": "InternalError",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "500"
+          },
+          "code": {
+            "const": "internal_server_error"
+          },
+          "title": {
+            "const": "Internal Server Error"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "pointer": {
+                "type": "string"
+              },
+              "parameter": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "title"
+        ]
+      },
+      "Error_item_not_found": {
+        "type": "object",
+        "title": "ItemNotFound",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "404"
+          },
+          "code": {
+            "const": "item_not_found"
+          },
+          "title": {
+            "const": "Item not found"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "pointer": {
+                "type": "string"
+              },
+              "parameter": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              }
+            }
+          },
+          "meta": {
+            "type": "object",
+            "title": "ItemNotFound",
+            "properties": {
+              "item_id": {
+                "type": "integer",
+                "title": "Item Id"
+              }
+            },
+            "required": [
+              "item_id"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "title",
+          "meta"
+        ]
+      },
+      "Error_out_of_stock": {
+        "type": "object",
+        "title": "OutOfStock",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "409"
+          },
+          "code": {
+            "const": "out_of_stock"
+          },
+          "title": {
+            "const": "Out of stock"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "pointer": {
+                "type": "string"
+              },
+              "parameter": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              }
+            }
+          },
+          "meta": {
+            "type": "object",
+            "title": "OutOfStock",
+            "properties": {
+              "sku": {
+                "type": "string",
+                "title": "Sku"
+              }
+            },
+            "required": [
+              "sku"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "title",
+          "meta"
+        ]
+      },
+      "Error_payment_unavailable": {
+        "type": "object",
+        "title": "PaymentUnavailable",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "402"
+          },
+          "code": {
+            "const": "payment_unavailable"
+          },
+          "title": {
+            "const": "Payment unavailable"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "pointer": {
+                "type": "string"
+              },
+              "parameter": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "title"
+        ]
+      },
+      "Error_validation_failed": {
+        "type": "object",
+        "title": "RequestValidationError",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "422"
+          },
+          "code": {
+            "const": "validation_failed"
+          },
+          "title": {
+            "const": "Unprocessable Content"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "pointer": {
+                "type": "string"
+              },
+              "parameter": {
+                "type": "string"
+              },
+              "header": {
+                "type": "string"
+              }
+            }
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "input": {},
+              "ctx": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "code",
+          "title",
+          "meta"
+        ]
+      },
+      "ErrorsFixture.OrderIn": {
+        "type": "object",
+        "title": "OrderIn",
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "title": "Quantity"
+          }
+        },
+        "required": [
+          "quantity"
+        ]
+      },
+      "ErrorsFixture.OrderOut": {
+        "type": "object",
+        "title": "OrderOut",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    }
+  }
+}

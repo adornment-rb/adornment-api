@@ -1,0 +1,173 @@
+# Based on adornment-core's configuration. `.rubocop_todo.yml` lists the files still over the
+# Metrics limits; its exclusions add to the ones below.
+inherit_from: .rubocop_todo.yml
+inherit_mode:
+  merge:
+    - Exclude
+
+AllCops:
+  NewCops: enable
+  TargetRubyVersion: 3.3
+  SuggestExtensions: false
+  Exclude:
+    - vendor/**/*
+    - gemfiles/vendor/**/*
+    - tmp/**/*
+    # Deliberate declarations (bare constants, signatures) read by the specs and snapshots.
+    - spec/fixtures/**/*
+
+Bundler/GemVersion:
+  Enabled: true
+
+Lint/EmptyClass:
+  Enabled: false
+
+Lint/SymbolConversion:
+  Enabled: false
+
+Lint/RaiseException:
+  Enabled: true
+
+Lint/StructNewOverride:
+  Enabled: true
+
+Style/HashEachMethods:
+  Enabled: true
+
+Style/DoubleNegation:
+  Enabled: false
+
+Style/HashTransformKeys:
+  Enabled: true
+
+Style/HashTransformValues:
+  Enabled: true
+
+Style/GuardClause:
+  Enabled: false
+
+Layout/EmptyLineBetweenDefs:
+  Enabled: false
+
+Naming/PredicatePrefix:
+  Enabled: false
+
+Layout/LineLength:
+  Max: 150
+  # Expected messages and documents are compared verbatim.
+  Exclude:
+    - spec/**/*
+
+Metrics/MethodLength:
+  Max: 20
+  Exclude:
+    - benchmarks/**/*
+    - spec/**/*
+
+Metrics/ClassLength:
+  Max: 120
+  Exclude:
+    - benchmarks/**/*
+    - spec/**/*
+
+Metrics/ModuleLength:
+  Exclude:
+    - benchmarks/**/*
+    - spec/**/*
+
+# Actions and initializers take their inputs as keywords (`Params`).
+Metrics/ParameterLists:
+  CountKeywordArgs: false
+
+Metrics/BlockLength:
+  Enabled: false
+
+Metrics/CyclomaticComplexity:
+  Enabled: false
+
+Metrics/PerceivedComplexity:
+  Enabled: false
+
+Metrics/AbcSize:
+  Enabled: false
+
+Layout/SpaceInLambdaLiteral:
+  EnforcedStyle: require_space
+
+Style/StringLiterals:
+  EnforcedStyle: double_quotes
+
+Style/Documentation:
+  Enabled: true
+  Exclude:
+    - benchmarks/**/*
+    - examples/**/*
+    - spec/**/*
+
+Style/ModuleFunction:
+  EnforcedStyle: extend_self
+
+Naming/MethodName:
+  AllowedPatterns:
+    - '\A[A-Z]'
+
+Style/SelectByKind:
+  Enabled: false
+
+Style/MixinUsage:
+  Exclude:
+    - benchmarks/**/*
+
+# Examples are single-file apps.
+Style/OneClassPerFile:
+  Exclude:
+    - examples/**/*
+    - spec/**/*
+
+# Specs declare endpoints whose signatures are under test, one-line classes and constants for
+# the example at hand.
+Lint/UnusedMethodArgument:
+  Exclude:
+    - examples/**/*
+    - spec/**/*
+
+Lint/UnusedBlockArgument:
+  Exclude:
+    - spec/**/*
+
+Lint/ConstantDefinitionInBlock:
+  Exclude:
+    - spec/**/*
+
+Lint/NestedMethodDefinition:
+  Exclude:
+    - spec/**/*
+
+Lint/BinaryOperatorWithIdenticalOperands:
+  Exclude:
+    - spec/**/*
+
+Style/Semicolon:
+  Exclude:
+    - spec/**/*
+
+Style/EvalWithLocation:
+  Exclude:
+    - spec/**/*
+
+Naming/VariableNumber:
+  Exclude:
+    - spec/**/*
+
+# `q` is the conventional search query parameter.
+Naming/MethodParameterName:
+  AllowedNames: [as, at, by, cc, db, id, if, in, io, ip, of, on, os, pp, to, q]
+  Exclude:
+    - benchmarks/**/*
+    - spec/**/*
+
+# A scheme is set up by Scheme#configure, once: a subclass (OAuth2PasswordBearer < OAuth2) must
+# not run its parent's initialize.
+Lint/MissingSuper:
+  Exclude:
+    - lib/adornment/api/security/**/*
