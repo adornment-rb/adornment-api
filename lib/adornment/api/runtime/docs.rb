@@ -10,19 +10,31 @@ module Adornment
       module Docs
         HTML_TYPE = "text/html; charset=utf-8"
 
+        # swagger-ui-dist on jsDelivr, by exact version, and the hash of each file the pages load
+        # (Subresource Integrity). The scripts run on the API's own origin: a browser takes them
+        # only as they were when this version was pinned.
+        SWAGGER_UI = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0"
+        INTEGRITY = {
+          "swagger-ui.css" => "sha256-frn1oSXkvJs/C3GGm2bRo9fFAfly9T1E75HCrmxb2l4=",
+          "swagger-ui-bundle.js" => "sha256-sWTFoiU15A2uCMACcWdKZ+Q37BlQmMVfzt+P+sesPIg=",
+          "oauth2-redirect.js" => "sha256-pcijTgnklzc4LMUBlEbux8PbNGGWP8W/5Eg2HTxVSek="
+        }.freeze
+        # @return [String] the attributes that load one of the files
+        asset = -> (attribute, file) { %(#{attribute}="#{SWAGGER_UI}/#{file}" integrity="#{INTEGRITY.fetch(file)}" crossorigin="anonymous") }
+
         # Swagger UI page served at `docs_url:` (assets from jsDelivr).
-        DOCS_HTML = <<~HTML
+        DOCS_HTML = <<~HTML.freeze
           <!DOCTYPE html>
           <html lang="en">
           <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>%<title>s</title>
-            <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+            <link rel="stylesheet" #{asset.call('href', 'swagger-ui.css')}>
           </head>
           <body>
             <div id="swagger-ui"></div>
-            <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+            <script #{asset.call('src', 'swagger-ui-bundle.js')}></script>
             <script>window.ui = SwaggerUIBundle(Object.assign(%<options>s, { oauth2RedirectUrl: %<redirect>s }));</script>
           </body>
           </html>
@@ -30,12 +42,12 @@ module Adornment
 
         # Swagger UI's OAuth2 redirect page (served at `swagger_ui_oauth2_redirect_url:`), with
         # swagger-ui-dist's own script.
-        OAUTH2_REDIRECT_HTML = <<~HTML
+        OAUTH2_REDIRECT_HTML = <<~HTML.freeze
           <!doctype html>
           <html lang="en-US">
           <head><title>Swagger UI: OAuth2 Redirect</title></head>
           <body>
-            <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/oauth2-redirect.js"></script>
+            <script #{asset.call('src', 'oauth2-redirect.js')}></script>
           </body>
           </html>
         HTML
@@ -57,17 +69,23 @@ module Adornment
             pages.flat_map { |path, handler| [[path, handler], ["#{path}/", handler]] }.to_h.freeze
           end
 
-          # A GET route on one of the pages' paths is a boot error that names the key to change.
+          # The configuration keys of the pages => what they serve.
+          PAGES = { openapi_url: "the OpenAPI document", docs_url: "the docs page",
+                    swagger_ui_oauth2_redirect_url: "Swagger UI's OAuth2 redirect page" }.freeze
+
+          # Two pages on one path, or a GET route on a page's path, is a boot error that names the
+          # key to change.
           # @param handlers [Array<Handler>]
           # @param config [App::Config]
           # @return [Array<String>] the problems
           def reserved_problems(handlers, config)
-            docs = config.docs_url if config.openapi_url
-            reserved = { config.openapi_url => ["the OpenAPI document", :openapi_url],
-                         docs => ["the docs page", :docs_url],
-                         (config.swagger_ui_oauth2_redirect_url if docs) => ["Swagger UI's OAuth2 redirect page", :swagger_ui_oauth2_redirect_url] }
-                       .except(nil)
-            handlers.filter_map do |handler|
+            # Each page needs the ones before it: without a document there are no docs.
+            served = PAGES.keys.take_while { |key| config.public_send(key) }.group_by { |key| config.public_send(key) }
+            clashes = served.filter_map do |path, keys|
+              "#{keys.map { |key| "#{key}:" }.join(' and ')} have the same path #{path.inspect}; give each its own" if keys.size > 1
+            end
+            reserved = served.transform_values { |keys| [PAGES.fetch(keys.first), keys.first] }
+            clashes + handlers.filter_map do |handler|
               what, key = reserved[handler.template.source.chomp("/")] if handler.verb == "GET" && handler.template.param_names.empty?
               "#{handler.label}: GET #{handler.template.source} is reserved for #{what}; to serve it, set #{key}: nil or another path" if key
             end

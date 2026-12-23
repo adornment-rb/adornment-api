@@ -34,43 +34,48 @@ output against its declared model), the context and dependency resolution machin
 generic parameter readers. That is the cost these numbers measure. "change" is Roda against
 adornment-api: "faster" means the hand-written Roda app is faster.
 
-Ruby 4.0.5 on an Apple M5, Rack 3.2.7, Roda 3.108.0; three processes per cell, interleaved.
+Version 0.1.3 with adornment-core 0.1.2 and adornment-model 0.2.1, Ruby 4.0.5 on an Apple M5,
+Rack 3.2.9, Roda 3.111.0; three processes per cell, interleaved.
 
 ### Without YJIT
 
-Measured 2026-10-24 18:31 UTC on Apple M5 (load average: 1.72 1.74 2.09). Both answer every request case identically (checked by digest before reporting).
+Measured 2026-12-23 07:14 UTC on Apple M5 (load average: 3.96 3.16 2.78). Both answer every request case identically (checked by digest before reporting).
 
 | case | new req/s | roda req/s | change | new alloc/req | roda alloc/req |
 |---|---|---|---|---|---|
-| GET /ping (no parameters) | 790510 | 515023 | -35% slower | 11.0 | 17.0 |
-| GET /items/{id} (path + Dep) | 263094 | 331087 | +26% faster | 22.0 | 23.0 |
-| GET /service-name/offices/{o}/services/{s} (2 path params, 57 routes) | 297776 | 275452 | -7% slower | 21.0 | 29.0 |
-| GET /search (query list, header, cookie, list output) | 48744 | 114348 | +135% faster | 123.0 | 87.0 |
-| POST /items (JSON body model) | 195542 | 243433 | +24% faster | 32.0 | 38.0 |
-| GET /me (scheme + dependency class) | 356038 | 432378 | +21% faster | 26.0 | 24.0 |
-| GET /scoped (SecurityScopes + dependencies:) | 296067 | 428920 | +45% faster | 25.0 | 22.0 |
-| POST /items invalid (422, 4 errors) | 90875 | 183645 | +102% faster | 64.0 | 56.0 |
-| GET /items/{id} missing (declared 404) | 216193 | 282986 | +31% faster | 23.0 | 24.0 |
+| GET /ping (no parameters) | 1019874 | 476970 | -53% slower | 9.0 | 17.0 |
+| GET /items/{id} (path + Dep) | 326561 | 326117 | -0% (~same) | 17.0 | 23.0 |
+| GET /service-name/offices/{o}/services/{s} (2 path params, 57 routes) | 296452 | 271598 | -8% slower | 19.0 | 29.0 |
+| GET /search (query list, header, cookie, list output) | 62846 | 102177 | +63% faster | 89.0 | 82.0 |
+| POST /items (JSON body model) | 223122 | 241863 | +8% faster | 29.0 | 38.0 |
+| GET /me (scheme + dependency class) | 403039 | 425776 | +6% faster | 23.0 | 24.0 |
+| GET /scoped (SecurityScopes + dependencies:) | 290099 | 377375 | +30% faster | 23.0 | 22.0 |
+| POST /items invalid (422, 4 errors) | 84073 | 164797 | +96% faster | 64.0 | 56.0 |
+| GET /items/{id} missing (declared 404) | 204368 | 276740 | +35% faster | 23.0 | 24.0 |
 
 ### With YJIT
 
-Measured 2026-10-24 18:35 UTC on Apple M5 (load average: 1.89 1.88 2.07). Both answer every request case identically (checked by digest before reporting).
+Measured 2026-12-23 07:17 UTC on Apple M5 (load average: 2.86 2.84 2.71). Both answer every request case identically (checked by digest before reporting).
 
 | case | new req/s | roda req/s | change | new alloc/req | roda alloc/req |
 |---|---|---|---|---|---|
-| GET /ping (no parameters) | 1580896 | 983599 | -38% slower | 11.0 | 17.0 |
-| GET /items/{id} (path + Dep) | 467529 | 598940 | +28% faster | 22.0 | 24.0 |
-| GET /service-name/offices/{o}/services/{s} (2 path params, 57 routes) | 531819 | 481567 | -9% slower | 21.0 | 31.0 |
-| GET /search (query list, header, cookie, list output) | 85885 | 155173 | +81% faster | 123.0 | 87.0 |
-| POST /items (JSON body model) | 316652 | 370401 | +17% faster | 32.0 | 38.0 |
-| GET /me (scheme + dependency class) | 621967 | 773994 | +24% faster | 26.0 | 24.0 |
-| GET /scoped (SecurityScopes + dependencies:) | 552312 | 765420 | +39% faster | 25.0 | 22.0 |
-| POST /items invalid (422, 4 errors) | 186911 | 260191 | +39% faster | 64.0 | 56.0 |
-| GET /items/{id} missing (declared 404) | 358571 | 470009 | +31% faster | 23.0 | 25.0 |
+| GET /ping (no parameters) | 1974806 | 1016577 | -49% slower | 9.0 | 17.0 |
+| GET /items/{id} (path + Dep) | 691875 | 616868 | -11% slower | 17.0 | 24.0 |
+| GET /service-name/offices/{o}/services/{s} (2 path params, 57 routes) | 646217 | 476964 | -26% slower | 19.0 | 31.0 |
+| GET /search (query list, header, cookie, list output) | 117063 | 159361 | +36% faster | 89.0 | 82.0 |
+| POST /items (JSON body model) | 379942 | 366248 | -4% slower | 29.0 | 38.0 |
+| GET /me (scheme + dependency class) | 809593 | 757503 | -6% slower | 23.0 | 24.0 |
+| GET /scoped (SecurityScopes + dependencies:) | 617150 | 759309 | +23% faster | 23.0 | 22.0 |
+| POST /items invalid (422, 4 errors) | 165231 | 256647 | +55% faster | 64.0 | 56.0 |
+| GET /items/{id} missing (declared 404) | 344292 | 463388 | +35% faster | 23.0 | 25.0 |
 
-The widest gaps: `GET /search` validates its output (a `SearchOut` holding five `ItemOut` models,
-each built and dumped by adornment-model), which the Roda app does not do at all; the 422 builds
-its details from adornment-model's errors.
+The widest gaps: the 422 builds its details from adornment-model's errors, and `GET /search`
+validates its output (a `SearchOut` holding five `ItemOut` models, read and written by
+adornment-model in one pass), which the Roda app does not do at all.
+
+The run before this one (2026-10-24, before 0.1.0, Rack 3.2.7): `GET /search` allocated 123 objects
+a request and answered 86 000 a second with YJIT, and the Roda app was the faster one on seven of
+the nine cases with YJIT, where it is on four now.
 
 ## Boot
 

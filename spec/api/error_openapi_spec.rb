@@ -22,7 +22,7 @@ RSpec.describe "error responses in OpenAPI" do
     expect(responses.keys).to eq(%w[201 402 409 422 500])
     expect(responses.dig("402", "content").keys).to eq(["application/vnd.api+json"])
     expect(responses.dig("402", "content", "application/vnd.api+json", "schema", "properties", "errors", "items"))
-      .to eq("oneOf" => [{ "$ref" => "#/components/schemas/Error_card_declined" }, { "$ref" => "#/components/schemas/Error_payment_unavailable" }])
+      .to eq("anyOf" => [{ "$ref" => "#/components/schemas/Error_card_declined" }, { "$ref" => "#/components/schemas/Error_payment_unavailable" }])
     expect(responses.dig("402", "headers")).to eq("Retry-After" => { "required" => false, "schema" => { "type" => "integer" } })
     expect(doc.dig("components", "schemas", "Error_out_of_stock", "properties").slice("code", "title", "meta"))
       .to eq("code" => { "const" => "out_of_stock" }, "title" => { "const" => "Out of stock" },

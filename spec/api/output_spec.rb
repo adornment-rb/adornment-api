@@ -28,6 +28,39 @@ module OutputSpec
       expect(body_of(request(app, :get, "/items"))).to eq([{ "id" => 1, "name" => "a" }, { "id" => 2, "name" => "b" }])
     end
 
+    it "refuses what JSON cannot hold in an Any field, naming the operation, and writes what it can" do
+      out = Models.build(v: R::Any)
+      plain = Struct.new(:a)
+      own = Class.new { def to_json(*) = '{"own":true}' }
+      values = { "nan" => Float::NAN, "infinity" => [1, -Float::INFINITY], "binary" => "\xFF".b, "broken" => { a: ["\xFF"] }, "object" => Object.new,
+                 "struct" => [[plain.new(1)]], "set" => Set[1],
+                 "data" => { "a" => [1, "x", nil, true, 1.5], b: :c, 1 => 2 }, "time" => Time.utc(2026, 1, 2, 3, 4, 5), "big" => 2**80,
+                 "own" => own.new }
+      app = build(endpoint do
+        Get "/v/{kind}"
+        Output out
+        Params kind: Path[String]
+        define_method(:v) { |kind:| { v: values.fetch(kind) } }
+      end)
+      answers = values.keys.to_h do |kind|
+        errors = StringIO.new
+        response = request(app, :get, "/v/#{kind}", env: { "rack.errors" => errors })
+        [kind, response.status == 200 ? response.body : [response.status, errors.string.lines.map(&:chomp)]]
+      end
+      refused = lambda do |why|
+        [500, ["adornment-api: TestEndpoint#v: Adornment::API::ResponseValidationError: TestEndpoint#v (200) returned what JSON cannot hold: #{why}"]]
+      end
+      expect(answers).to eq(
+        "nan" => refused.call("NaN, a number that is not finite"), "infinity" => refused.call("-Infinity, a number that is not finite"),
+        "binary" => refused.call("a String that is not UTF-8 text (ASCII-8BIT, 1 bytes)"),
+        "broken" => refused.call("a String that is not UTF-8 text (UTF-8, 1 bytes)"),
+        "object" => refused.call("a Object, which has no JSON form"), "struct" => refused.call("a #{plain}, which has no JSON form"),
+        "set" => refused.call("a Set, which has no JSON form"),
+        "data" => '{"v":{"a":[1,"x",null,true,1.5],"b":"c","1":2}}', "time" => '{"v":"2026-01-02T03:04:05Z"}',
+        "big" => '{"v":1208925819614629174706176}', "own" => '{"v":{"own":true}}'
+      )
+    end
+
     it "answers 500 (never 422) when the return value does not match" do
       out = item_out
       app = build(endpoint do
@@ -141,6 +174,31 @@ module OutputSpec
       end
     end
 
+    describe "Output File: what is no body" do
+      it "takes a String, an IO, a list of Strings or another Rack body, and refuses what only has each" do
+        bodies = { "string" => "a", "list" => %w[a b], "io" => StringIO.new("ab"), "lines" => %w[a b].each, "empty" => [],
+                   "hash" => { a: 1 }, "numbers" => [1, 2], "mixed" => ["a", 1], "range" => (1..3), "set" => Set["a"], "struct" => Struct.new(:a).new("a") }
+        app = build(endpoint do
+          Get "/file/{kind}"
+          Output File, type: "text/plain"
+          Params kind: Path[String]
+          define_method(:file) { |kind:| bodies.fetch(kind) }
+        end)
+        answers = bodies.keys.to_h do |kind|
+          errors = StringIO.new
+          response = request(app, :get, "/file/#{kind}", env: { "rack.errors" => errors })
+          [kind, [response.status, response.status == 200 ? response.body : errors.string[/must return a String, an IO or a Rack body of Strings, got .*/]]]
+        end
+        refused = -> (got) { [500, "must return a String, an IO or a Rack body of Strings, got #{got}"] }
+        expect(answers).to eq(
+          "string" => [200, "a"], "list" => [200, "ab"], "io" => [200, "ab"], "lines" => [200, "ab"], "empty" => [200, ""],
+          "hash" => refused.call("Hash"), "numbers" => refused.call("an Array that holds other things"),
+          "mixed" => refused.call("an Array that holds other things"), "range" => refused.call("Range"), "set" => refused.call("Set"),
+          "struct" => refused.call(bodies["struct"].class.to_s)
+        )
+      end
+    end
+
     describe "Output Redirect" do
       it "sends the returned URL as Location" do
         app = build(endpoint do
@@ -233,6 +291,113 @@ module OutputSpec
           { id: 1, name: "a" }
         end
         expect([request(missing, :post, "/items").status, request(wrong, :post, "/items").status]).to eq([500, 500])
+      end
+
+      it "refuses a header value that would end its line: declared or not, an error's, a redirect's URL" do
+        stub_const("Limited", Class.new(R::HTTPError) do
+          status 429
+          headers "Retry-After" => String
+        end)
+        out = item_out
+        injected = "1\r\nSet-Cookie: admin=1"
+        named = { "nul" => "a\0b" } # a request cannot carry a NUL in its query; an action can still produce one
+        klass = endpoint do
+          Get "/declared"
+          Output out, headers: { "X-Next" => String }
+          Params response: Response, value: Query[String]
+          define_method(:declared) do |response:, value:|
+            response.headers["X-Next"] = named.fetch(value, value)
+            { id: 1, name: "a" }
+          end
+
+          Get "/undeclared"
+          Output out
+          Params response: Response, value: Query[String]
+          define_method(:undeclared) do |response:, value:|
+            response.headers["X-Debug"] = [named.fetch(value, value)]
+            { id: 1, name: "a" }
+          end
+
+          Get "/limited"
+          Output out
+          Raises Limited
+          Params value: Query[String]
+          define_method(:limited) { |value:| raise Limited.new.with_headers("Retry-After" => named.fetch(value, value)) }
+
+          Get "/moved"
+          Output R::Redirect, status: 302
+          Params value: Query[String]
+          define_method(:moved) { |value:| named.fetch(value, value) }
+        end
+        app = build(klass)
+        get = lambda do |path, value|
+          errors = StringIO.new
+          response = request(app, :get, path, env: { "QUERY_STRING" => "value=#{Rack::Utils.escape(value)}", "rack.errors" => errors })
+          [response.status, response.headers.to_h.transform_keys(&:downcase).except("content-type", "content-length"),
+           errors.string[/must not hold a line break or a NUL/]]
+        end
+        refused = [500, {}, "must not hold a line break or a NUL"]
+        %w[/declared /undeclared /limited /moved].each do |path|
+          expect(get.call(path, injected)).to eq(refused), path
+          expect(get.call(path, "nul")).to eq(refused), path
+          expect(get.call(path, "a\nb")).to eq(refused), path
+        end
+        expect(get.call("/declared", "/next?page=2")).to eq([200, { "x-next" => "/next?page=2" }, nil])
+        expect(get.call("/limited", "30")).to eq([429, { "retry-after" => "30" }, nil])
+        expect(get.call("/moved", "/new place")).to eq([302, { "location" => "/new place" }, nil])
+        errors = StringIO.new
+        request(app, :get, "/moved", env: { "QUERY_STRING" => "value=a%0Ab", "rack.errors" => errors })
+        expect(errors.string.lines).to eq( # the log names the value as Ruby writes it: one line
+          ["adornment-api: TestEndpoint#moved: Adornment::API::ResponseValidationError: TestEndpoint#moved (302) is declared `Output Redirect`: " \
+           "the URL must not hold a line break or a NUL, got \"a\\nb\"\n"]
+        )
+      end
+
+      it "takes several cookies, and refuses one that would end its line" do
+        out = item_out
+        app = build(endpoint do
+          Get "/cookies"
+          Output out
+          Params response: Response, value: Query[String]
+          define_method(:cookies) do |response:, value:|
+            response.set_cookie("theme", "dark")
+            response.set_cookie("seen", "1")
+            if value != "-" # one more, as the installed Rack keeps them: a line each (Rack 2) or a list
+              cookies = [*response.headers["Set-Cookie"], value]
+              response.headers["Set-Cookie"] = Rack.release < "3" ? cookies.join("\n") : cookies
+            end
+            { id: 1, name: "a" }
+          end
+        end)
+        get = lambda do |value|
+          response = request(app, :get, "/cookies", env: { "QUERY_STRING" => "value=#{Rack::Utils.escape(value)}", "rack.errors" => StringIO.new })
+          [response.status, Array(response.headers.to_h.transform_keys(&:downcase)["set-cookie"]).flat_map { |line| line.split("\n") }.map { |c| c[/\A[^;]*/] }]
+        end
+        expect(get.call("-")).to eq([200, %w[theme=dark seen=1]])
+        expect(get.call("a=b")).to eq([200, %w[theme=dark seen=1 a=b]])
+        expect(get.call("a=b\r\nX-Admin: 1")).to eq([500, []])
+        expect(get.call("a=b\rX-Admin: 1")).to eq([500, []])
+      end
+
+      it "reports a headers: that is no Hash of header names with its place" do
+        out = item_out
+        problems = [["X-Total"], "X-Total", nil, { 1 => String }, { "X Total" => String }, { "X\r\nSet-Cookie" => String }].map do |headers|
+          registry_problems do
+            build(endpoint("HeadersEndpoint") do
+              Get "/a"
+              Output out, headers: headers
+              define_method(:a) { {} }
+            end)
+          end
+        end
+        expect(problems).to eq(
+          [['HeadersEndpoint#a: Output headers: must be a Hash of name => type ("X-Total" => Integer), got ["X-Total"]'],
+           ['HeadersEndpoint#a: Output headers: must be a Hash of name => type ("X-Total" => Integer), got "X-Total"'],
+           ['HeadersEndpoint#a: Output headers: must be a Hash of name => type ("X-Total" => Integer), got nil'],
+           ["HeadersEndpoint#a: header name 1 must be a String of the characters HTTP allows in a header name"],
+           ['HeadersEndpoint#a: header name "X Total" must be a String of the characters HTTP allows in a header name'],
+           ['HeadersEndpoint#a: header name "X\r\nSet-Cookie" must be a String of the characters HTTP allows in a header name']]
+        )
       end
 
       it "warns about undeclared headers, and raises in strict mode" do

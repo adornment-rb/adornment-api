@@ -87,8 +87,9 @@ module AllocationSpec
 
   RSpec.describe "request allocations" do
     # [Ruby major.minor, Rack major] => objects per request (median), by case:
-    # - a successful GET /ping: 8 (the endpoint instance, its output Hash, its dump (the model's
-    #   validate_to_h: no model instance), the JSON, the response Array and headers, the body Array);
+    # - a successful GET /ping: 7 (the endpoint instance, its output Hash, its dump (the model
+    #   reads and writes it in one pass: no copy, no model instance), the JSON, the response Array
+    #   and headers, the body Array);
     # - the router's 404 and 405: the router's own path segments and lists, plus 2 for the
     #   response (its Array and a copy of the headers rendered at build time; Rack requires both
     #   unfrozen);
@@ -104,9 +105,9 @@ module AllocationSpec
     #   never does) and name fields with interned Strings. Query parsing is Rack's: Rack 2's
     #   parser allocates more.
     BASELINE = {
-      ["4.0", 3] => { ping: 8, router_404: 7, router_405: 12, declared_404: 12, path_dep: 18, query: 69, dep_chain: 13, body: 25,
+      ["4.0", 3] => { ping: 7, router_404: 7, router_405: 12, declared_404: 12, path_dep: 17, query: 68, dep_chain: 12, body: 24,
                       body_422: 46 },
-      ["4.0", 2] => { ping: 8, router_404: 7, router_405: 12, declared_404: 12, path_dep: 18, query: 82, dep_chain: 13, body: 25,
+      ["4.0", 2] => { ping: 7, router_404: 7, router_405: 12, declared_404: 12, path_dep: 17, query: 81, dep_chain: 12, body: 24,
                       body_422: 46 }
     }.freeze
     VALID = '{"name":"lamp","dims":{"w":2}}'

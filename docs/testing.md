@@ -47,8 +47,17 @@ Everything is under `spec/api/`, with fixtures in `spec/fixtures/`:
   `adapter_cache_spec.rb` checks that parameters that validate alike share one adapter per app.
   `caster_spec.rb` checks the parameter fast path (`Caster#try`) against adornment-model's
   `TypeAdapter` on fixed and random inputs: whatever it decides, the adapter returns as well.
-  `reader_spec.rb` checks that output adapters' compiled `Reader::Plan` reads return values as
-  `Reader.read` does.
+  `output_reading_spec.rb` checks what output adapters give for objects, Hashes and instances (how
+  they are read is adornment-model's, and tested there).
+- **The document against the app**: `response_contract_spec.rb` asks every operation of the
+  fixture apps the way its document says to, and holds each answer against the document: the
+  status and media type are listed, the body matches the schema, the required headers are there.
+- **Hostile requests**: `hostile_requests_spec.rb` sends about 14 000 requests no honest client
+  sends (text that is not text, deep, wide and cut-short bodies) to every operation of the fixture
+  apps, without and with credentials. The app must answer each with a status its document lists,
+  log nothing as unhandled, and answer within a time that does not grow with what was sent.
+  `json_api_request_limits_spec.rb` pins what bounds a JSON:API request body, and
+  `request_text_spec.rb` that paths, headers and credentials sent as bytes are read as UTF-8.
 - **Example and README**: `shop_example_spec.rb` runs `examples/shop`'s own suite (a spec file per
   endpoint, through its `config.ru`; it fails if an operation has no spec) on this package's
   bundle; `readme_spec.rb` runs the README's quickstart and compares what it answers with the
@@ -62,17 +71,18 @@ the package.
 
 ## Latest check
 
-2026-12-22 (version 0.1.0), as CI runs it: only the files git would commit, the released gems
-(adornment-core 0.1.1 and adornment-model 0.1.0 from RubyGems), no lockfile, so the newest
-dependencies (json 3.3.1, Rack 3.2.9 and 2.2.26). Docker images `ruby:3.3` (3.3.14), `ruby:3.4`
+2026-12-23 (version 0.1.3), as CI runs it: only the files git would commit, the released gems
+(adornment-core 0.1.2 and adornment-model 0.2.1 from RubyGems), no lockfile, so the newest
+dependencies (json 3.3.2, Rack 3.2.9 and 2.2.26). Docker images `ruby:3.3` (3.3.14), `ruby:3.4`
 (3.4.13) and `ruby:4.0` (4.0.10), linux/arm64.
 
 | Run | Result |
 |---|---|
-| `bundle exec rspec` on Ruby 3.3, 3.4 and 4.0, Rack 3 and Rack 2 (`gemfiles/rack2.gemfile`), without and with YJIT | 472 examples, 0 failures each (12 runs); 9 pending on 3.3 and 3.4, which have no allocation baseline |
+| `bundle exec rspec` on Ruby 3.3, 3.4 and 4.0, Rack 3 and Rack 2 (`gemfiles/rack2.gemfile`), without and with YJIT | 558 examples, 0 failures each (12 runs); 9 pending on 3.3 and 3.4, which have no allocation baseline |
 | `rubocop` and `rbs -I sig -I rbs_stubs validate`, Ruby 4.0 | no offenses; valid |
-| the gem built with `--strict`, installed with `gem install` (core, model and rack from RubyGems), then CI's installed-gem check without Bundler | serves `/ping` and `/docs`; all 99 adornment files load from the installed gems |
-| the same suite locally, CRuby 4.0 (arm64-darwin25), the checkouts of core and model | 472 examples, 0 failures on Rack 3 (with and without YJIT) and Rack 2 |
+| the gem built with `--strict`, installed with `gem install` (core, model and rack from RubyGems), then CI's installed-gem check without Bundler | serves `/ping` and `/docs`; all 139 adornment files load from the installed gems |
+| the same suite locally, CRuby 4.0.5 (arm64-darwin25), Rack 3, on the oldest gems the gemspec allows (adornment-core 0.1.0, adornment-model 0.2.0) | 558 examples, 0 failures |
+| the same specs on the `lib/` of 0.1.0 (control) | 109 failures, all in spec files this version adds or changes |
 
 ### Manual checks, 2026-12-21 (CRuby 4.0.5)
 

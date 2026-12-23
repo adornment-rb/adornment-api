@@ -21,7 +21,7 @@ module Shop
                            "Reviews are loaded only when included (`?include=reviews.author`); their count and " \
                            "average rating are in each item's meta either way."
     Output JSONAPI[[CatalogItemResponse], meta: CatalogPageMetaResponse], selection: true, casing: CASING
-    Params number: Query[Integer, alias: "page[number]", default: 1, ge: 1],
+    Params number: Query[Integer, alias: "page[number]", default: 1, ge: 1, le: 100_000],
            size: Query[Integer, alias: "page[size]", default: 20, ge: 1, le: 100],
            items: Dep[ItemRepository], presenter: Dep[CatalogPresenter], request: Request
     def index(number:, size:, items:, presenter:, request:)

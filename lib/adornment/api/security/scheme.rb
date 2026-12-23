@@ -6,13 +6,13 @@ module Adornment
     class Security
       # The raw credential of a request, by where a scheme reads it.
       READERS = {
-        header: -> (request, key) { request.get_header(key) },
+        header: -> (request, key) { Runtime::Sources.text(request.get_header(key)) },
         query: lambda do |request, key|
           data = Runtime::Sources.query(request.env)
           data.is_a?(Hash) ? Array(data[key]).last : nil # Starlette's query_params.get: the last value
         end,
         cookie: -> (request, key) { request.cookies[key] },
-        authorization: -> (request, _key) { request.get_header("HTTP_AUTHORIZATION") }
+        authorization: -> (request, _key) { Runtime::Sources.text(request.get_header("HTTP_AUTHORIZATION")) }
       }.freeze
 
       MISSING = Object.new.freeze
@@ -22,12 +22,17 @@ module Adornment
         scheme, _, param = value.to_s.partition(" ")
         [scheme, param.strip]
       end
-      blank = -> (value) { value.nil? || value.empty? }
+      # A value of spaces is no credential, and neither are bytes that are not text (a header may
+      # hold any). Only a value that starts with a space is stripped to find out, so reading a
+      # credential allocates nothing.
+      blank = lambda do |value|
+        value.nil? || value.empty? || !value.valid_encoding? || (value.start_with?(" ", "\t") && value.strip.empty?)
+      end
       basic = lambda do |param, scheme|
-        data = param.delete("^A-Za-z0-9+/=").unpack1("m0") # b64decode discards other characters
-        raise NotAuthenticated, scheme.challenge unless data.ascii_only?
+        data = param.unpack1("m0").force_encoding(Encoding::UTF_8) # strict: anything that is not Base64 raises
+        raise NotAuthenticated, scheme.challenge unless data.valid_encoding? # RFC 7617: user-id and password are UTF-8
 
-        username, separator, password = data.force_encoding(Encoding::UTF_8).partition(":")
+        username, separator, password = data.partition(":")
         raise NotAuthenticated, scheme.challenge if separator.empty?
 
         HTTPBasicCredentials.new(username: username, password: password)
@@ -40,20 +45,26 @@ module Adornment
       PARSERS = {
         value: -> (raw, _scheme) { blank.call(raw) ? MISSING : raw },
         credentials: lambda do |raw, scheme|
+          next MISSING if blank.call(raw)
+
           name, credentials = split.call(raw)
           expected = scheme.expected_scheme
-          next MISSING if blank.call(raw) || name.empty? || credentials.empty?
+          next MISSING if name.empty? || credentials.empty?
           next MISSING if expected && name.downcase != expected
 
           HTTPAuthorizationCredentials.new(scheme: name, credentials: credentials)
         end,
         bearer_token: lambda do |raw, _scheme|
+          next MISSING if blank.call(raw)
+
           name, token = split.call(raw)
-          blank.call(raw) || name.downcase != "bearer" ? MISSING : token
+          name.downcase != "bearer" || token.empty? ? MISSING : token
         end,
         basic: lambda do |raw, scheme|
+          next MISSING if blank.call(raw)
+
           name, param = split.call(raw)
-          blank.call(raw) || name.downcase != "basic" ? MISSING : basic.call(param, scheme)
+          name.downcase == "basic" ? basic.call(param, scheme) : MISSING
         end
       }.freeze
 
@@ -78,6 +89,11 @@ module Adornment
         #   [source, name]; nil for header and Authorization schemes
         attr_reader :claims
 
+        # @return [Boolean] whether it can answer 401: with `auto_error: false`, only malformed Basic
+        #   credentials are refused
+        # @api private
+        def refuses? = @auto_error || @parser.equal?(PARSERS[:basic])
+
         # Extracts credentials from the request using the configured reader and parser.
         # @param request [::Rack::Request]
         # @return [Object, nil] the value; nil when it is missing and `auto_error` is false
@@ -99,13 +115,18 @@ module Adornment
         # @param read [Symbol] a {READERS} key; `key` is what it reads (header env key, query or cookie name)
         # @param parse [Symbol] a {PARSERS} key
         def configure(label, options, read:, key:, parse:, challenge:, openapi:, expected_scheme: nil)
-          Security.check!(label, options, { scheme_name: :optional_string, description: :optional_string, auto_error: :boolean })
+          Security.check!(label, options, { scheme_name: :optional_name, description: :optional_string, auto_error: :boolean })
           @scheme_name = (options[:scheme_name] || self.class.name.split("::").last).dup.freeze
           @description = options[:description]&.dup&.freeze
           @auto_error = options[:auto_error]
           @reader = READERS.fetch(read)
           @key = key
           @parser = PARSERS.fetch(parse)
+          # The challenge is a response header's value: one line.
+          if challenge.match?(/[\r\n\0]/)
+            raise ArgumentError, "#{label}: the WWW-Authenticate challenge must not hold a line break or a NUL, got #{challenge.inspect}"
+          end
+
           @challenge = challenge.freeze
           @expected_scheme = expected_scheme
           @claims = %i[query cookie].include?(read) ? [read, key].freeze : nil

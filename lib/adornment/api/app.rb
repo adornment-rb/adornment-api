@@ -156,7 +156,8 @@ module Adornment
                                               json_api_negotiation: config.json_api_negotiation, casing: config.casing_style)
         problems.concat(compiler.problems)
         used = Runtime::BUILTIN_ERRORS + compiler.error_classes + registry.handler_errors
-        Runtime::ErrorRegistry.check(used, compiler.error_classes, problems)
+        registry.close(used)
+        Runtime::ErrorRegistry::Classes.check(used, compiler.error_classes, problems)
         compile_error_casing(used, config.casing_style, problems)
         problems.unshift("#{klass.name || klass.inspect} mounts no endpoints") if klass.mounts.empty?
         problems.concat(Runtime::Docs.reserved_problems(compiler.handlers, config))

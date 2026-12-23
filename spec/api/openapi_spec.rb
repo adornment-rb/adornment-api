@@ -68,7 +68,8 @@ module OpenapiSpec
       it "adds the ValidationError schemas and a 422 on every operation with parameters or a body" do
         expect(doc.dig("components", "schemas", "HTTPValidationError")).to eq(
           "type" => "object", "title" => "HTTPValidationError",
-          "properties" => { "detail" => { "type" => "array", "title" => "Detail", "items" => { "$ref" => "#/components/schemas/ValidationError" } } }
+          "properties" => { "detail" => { "type" => "array", "title" => "Detail", "items" => { "$ref" => "#/components/schemas/ValidationError" } } },
+          "required" => ["detail"]
         )
         expect(doc.dig("components", "schemas", "ValidationError", "required")).to eq(%w[loc msg type])
         expect(doc.dig("components", "schemas", "ValidationError", "properties").keys).to eq(%w[loc msg type ctx])
@@ -118,7 +119,7 @@ module OpenapiSpec
         expect(create.keys).to eq(%w[201 202 410 500])
         expect(create.dig("201", "headers", "Location")).to eq("required" => true, "schema" => { "type" => "string" })
         expect(doc.dig("paths", "/v2/pets/{name}", "get", "responses", "200", "content", "application/json", "schema"))
-          .to eq("oneOf" => [{ "$ref" => "#/components/schemas/OperationsFixture.CatOut" },
+          .to eq("anyOf" => [{ "$ref" => "#/components/schemas/OperationsFixture.CatOut" },
                              { "$ref" => "#/components/schemas/OperationsFixture.DogOut" }])
         expect(doc.dig("paths", "/reports/{id}", "put", "responses", "204")).to eq("description" => "No Content")
         expect(doc.dig("paths", "/reports/{id}/export.csv", "get", "responses", "200", "content"))
@@ -182,7 +183,7 @@ module OpenapiSpec
       expect(doc.dig("paths", "/items/{id}/image", "put", "requestBody", "content").keys).to eq(["multipart/form-data"])
     end
 
-    it "groups errors that share a status with oneOf" do
+    it "groups errors that share a status with anyOf: a body may fit two of them" do
       out = Models.build(v: ANY)
       stub_const("AError", Class.new(R::HTTPError) { status 409 })
       stub_const("BError", Class.new(R::HTTPError) do
@@ -199,7 +200,7 @@ module OpenapiSpec
         define_method(:x) { { v: 1 } }
       end
       conflict = build(klass, info: { title: "T", version: "1" }).openapi.dig("paths", "/x", "get", "responses", "409")
-      expect(conflict.dig("content", "application/json", "schema", "oneOf"))
+      expect(conflict.dig("content", "application/json", "schema", "anyOf"))
         .to eq([{ "$ref" => "#/components/schemas/ErrorOut" }, { "$ref" => "#/components/schemas/Error_b" }])
       doc = build(klass, info: { title: "T", version: "1" }).openapi
       expect(doc.dig("components", "schemas", "Error_b")).to eq(
@@ -227,6 +228,25 @@ module OpenapiSpec
                                      "<title>Shop API</title>")
         hidden = Shop::ShopApp[docs_url: nil].new
         expect(request(hidden, :get, "/docs").status).to eq(404)
+      end
+
+      it "loads Swagger UI by exact version, each file with its hash" do
+        from = %(="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.36.0/)
+        anonymous = %(crossorigin="anonymous")
+        tags = (request(app, :get, "/docs").body + request(app, :get, "/docs/oauth2-redirect").body).scan(/<(?:link|script)[^>]*jsdelivr[^>]*>/)
+        expect(tags).to eq(
+          [%(<link rel="stylesheet" href#{from}swagger-ui.css" integrity="sha256-frn1oSXkvJs/C3GGm2bRo9fFAfly9T1E75HCrmxb2l4=" #{anonymous}>),
+           %(<script src#{from}swagger-ui-bundle.js" integrity="sha256-sWTFoiU15A2uCMACcWdKZ+Q37BlQmMVfzt+P+sesPIg=" #{anonymous}>),
+           %(<script src#{from}oauth2-redirect.js" integrity="sha256-pcijTgnklzc4LMUBlEbux8PbNGGWP8W/5Eg2HTxVSek=" #{anonymous}>)]
+        )
+      end
+
+      it "serves the document and the docs page to everyone, whatever the app's own dependencies require" do
+        stub_const("DOCS_KEY", Adornment::API::Security::APIKeyHeader.new(name: "X-Key", scheme_name: "DocsKey"))
+        closed = Shop::ShopApp[dependencies: [DOCS_KEY]].new
+        expect(%w[/openapi.json /docs /docs/oauth2-redirect].map { |path| request(closed, :get, path).status }).to eq([200, 200, 200])
+        off = Shop::ShopApp[dependencies: [DOCS_KEY], openapi_url: nil].new
+        expect(%w[/openapi.json /docs /docs/oauth2-redirect].map { |path| request(off, :get, path).status }).to eq([404, 404, 404])
       end
     end
   end

@@ -50,14 +50,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -165,14 +158,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -483,6 +469,26 @@
               }
             }
           },
+          "406": {
+            "description": "Not Acceptable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal Server Error",
             "content": {
@@ -530,6 +536,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
+              "maximum": 100000,
               "title": "Page[Number]",
               "default": 1
             }
@@ -631,6 +638,26 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "Not Acceptable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
             "content": {
               "application/json": {
                 "schema": {
@@ -837,14 +864,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -867,12 +887,32 @@
               }
             }
           },
+          "406": {
+            "description": "Not Acceptable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error_taken"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             }
@@ -1036,6 +1076,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error_not_found"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "Not Acceptable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             }
@@ -1223,14 +1283,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -1263,12 +1316,22 @@
               }
             }
           },
+          "406": {
+            "description": "Not Acceptable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
+                  "anyOf": [
                     {
                       "$ref": "#/components/schemas/Error_taken"
                     },
@@ -1280,17 +1343,27 @@
               }
             }
           },
+          "415": {
+            "description": "Unsupported Media Type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/Error_invalid_relationship"
-                    },
+                  "anyOf": [
                     {
                       "$ref": "#/components/schemas/HTTPValidationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Error_invalid_relationship"
                     }
                   ]
                 }
@@ -1438,14 +1511,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -1804,6 +1870,7 @@
             "schema": {
               "type": "integer",
               "minimum": 1,
+              "maximum": 100000,
               "title": "Page",
               "default": 1
             }
@@ -1966,14 +2033,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -2255,14 +2315,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -2397,14 +2450,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -2551,14 +2597,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -2940,14 +2979,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -3106,14 +3138,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -3214,14 +3239,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -3437,14 +3455,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -3561,14 +3572,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -3819,14 +3823,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -3913,14 +3910,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -4011,7 +4001,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
+                  "anyOf": [
                     {
                       "$ref": "#/components/schemas/Shop.UserResponse"
                     },
@@ -4028,14 +4018,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/NotAuthenticated"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ErrorOut"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             },
@@ -4422,16 +4405,6 @@
             "items": {
               "$ref": "#/components/schemas/ValidationError"
             }
-          }
-        }
-      },
-      "NotAuthenticated": {
-        "type": "object",
-        "title": "NotAuthenticated",
-        "properties": {
-          "detail": {
-            "type": "string",
-            "title": "Detail"
           }
         },
         "required": [
@@ -4846,7 +4819,8 @@
                     },
                     "required": [
                       "data"
-                    ]
+                    ],
+                    "description": "A linked resource is read from `included`; one that is not there is read from its id alone. `variants` requires `color`: include each resource linked here."
                   }
                 }
               }
@@ -6207,7 +6181,8 @@
                     },
                     "required": [
                       "data"
-                    ]
+                    ],
+                    "description": "A linked resource is read from `included`; one that is not there is read from its id alone. `variants` requires `color`: include each resource linked here."
                   }
                 }
               }

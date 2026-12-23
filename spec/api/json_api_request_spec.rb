@@ -281,7 +281,7 @@ RSpec.describe "JSON:API request documents" do
 
     it "documents each of them" do
       content = JSON.parse(client.get("/openapi.json").body).dig("paths", "/views", "get", "responses", "200", "content")
-      expect(content.dig("application/vnd.api+json", "schema", "oneOf").size).to eq(2)
+      expect(content.dig("application/vnd.api+json", "schema", "anyOf").size).to eq(2)
     end
   end
 

@@ -48,6 +48,28 @@ module RoutingSpec
       expect([response.status, body_of(response)]).to eq([404, { "code" => "not_found", "message" => "Not Found" }])
     end
 
+    it "matches a path by its decoded segments: empty ones are skipped, and %2F stays inside its segment" do
+      out = self.out
+      routed = build(endpoint("CanonicalEndpoint") do
+        Get "/admin/users"
+        Output out
+        define_method(:users) { { v: "users" } }
+
+        Get "/files/{name}"
+        Output out
+        Params name: Path[String]
+        define_method(:file) { |name:| { v: name } }
+      end)
+      %w[/admin/users //admin/users /admin//users /admin/users/ /admin/users// /%61dmin/users /admin/%75sers].each do |path|
+        # the path as a server passes it (a URL that starts with // would name a host)
+        expect([path, body_of(request(routed, :get, "/", env: { "PATH_INFO" => path }))]).to eq([path, { "v" => "users" }])
+      end
+      expect(body_of(request(routed, :get, "/files/a%2Fb"))).to eq("v" => "a/b")
+      expect(body_of(request(routed, :get, "/files/..%2F..%2Fetc"))).to eq("v" => "../../etc") # a value: the app decides what a name may be
+      expect(request(routed, :get, "/files/a/b").status).to eq(404)
+      expect(request(routed, :get, "/admin%2Fusers").status).to eq(404) # one segment, "admin/users": no route
+    end
+
     it "percent-decodes segments and ignores trailing slashes" do
       out = self.out
       decoded = build(endpoint("DecodeEndpoint") do

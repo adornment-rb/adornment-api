@@ -104,6 +104,59 @@ module SecurityParametersSpec
         end)
       end
 
+      it "refuses scopes that nothing will compare: on a scheme, or on a class that never takes SecurityScopes" do
+        stub_const("OAUTH", S::OAuth2PasswordBearer.new(token_url: "/token", scopes: { "admin" => "Admin", "inner" => "Inner" }))
+        stub_const("Holder", Class.new do
+          include R::Deps[]
+
+          Params token: Security[OAUTH, scopes: ["inner"]], security_scopes: SecurityScopes # its own SecurityScopes has no "inner"
+          def initialize(token:, security_scopes:); end
+        end)
+        out = self.out
+        unchecked = endpoint do
+          Get "/token"
+          Output out
+          Params token: Security[OAUTH, scopes: ["admin"]]
+          define_method(:token) { |token:| { v: token } }
+
+          Get "/plain"
+          Output out
+          Params user: Security[Plain, scopes: ["admin"]]
+          define_method(:plain) { |user:| { v: 1 } }
+
+          Get "/listed"
+          Operation dependencies: [S.scoped(Plain, scopes: %w[a b])]
+          Output out
+          define_method(:listed) { { v: 1 } }
+
+          Get "/holder"
+          Output out
+          Params holder: Dep[Holder]
+          define_method(:holder) { |holder:| { v: 1 } }
+        end
+        expect { build(unchecked) }.to raise_error(R::RegistryError) { |error|
+          expect(error.message.lines.map(&:strip).grep(/scopes/)).to contain_exactly(
+            '- Holder#initialize: scopes ["inner"] on #<Adornment::API::Security::OAuth2PasswordBearer OAuth2PasswordBearer> are checked by ' \
+            "nothing: a security scheme only reads the credential, it does not take SecurityScopes",
+            '- TestEndpoint#token: scopes ["admin"] on #<Adornment::API::Security::OAuth2PasswordBearer OAuth2PasswordBearer> are checked by ' \
+            "nothing: a security scheme only reads the credential, it does not take SecurityScopes",
+            '- TestEndpoint#plain: scopes ["admin"] on Plain are checked by nothing: neither Plain nor a dependency it builds takes SecurityScopes',
+            '- TestEndpoint#listed: scopes ["a", "b"] on Plain are checked by nothing: neither Plain nor a dependency it builds takes SecurityScopes'
+          )
+        }
+      end
+
+      it "takes scopes on a class when a dependency it builds takes SecurityScopes, and on a stub" do
+        out = self.out
+        checked = endpoint do
+          Get "/a"
+          Output out
+          Params outer: Security[Outer, scopes: ["a"]], plain: Security[Plain, scopes: ["b"]]
+          define_method(:a) { |outer:, plain:| { v: outer.inner.scopes } }
+        end
+        expect(body_of(request(build(checked, stub: { Plain => :stub }), :get, "/a"))).to eq("v" => %w[a inner])
+      end
+
       it "accumulates scopes along the path, parent first, each once" do
         out = self.out
         app = build(endpoint do
@@ -123,7 +176,7 @@ module SecurityParametersSpec
           Params one: Security[Scoped, scopes: ["x"]],
                  two: Dep[Scoped],
                  three: Security[Scoped, scopes: ["x"]],
-                 p1: Security[Plain, scopes: ["x"]],
+                 p1: Dep[Plain],
                  p2: Dep[Plain],
                  own: SecurityScopes
           define_method(:a) do |one:, two:, three:, p1:, p2:, own:|

@@ -145,11 +145,14 @@ module Adornment
 
         private
 
+        # The path's segments as text. A server passes the path as bytes; a route and a `Path` value
+        # are UTF-8, whether the request wrote a letter as its bytes or percent-encoded them.
         def segments_of(path)
           segments = path.split(SLASH)
           segments.shift if segments.first == EMPTY
           segments.reject!(&:empty?) if segments.include?(EMPTY)
           segments.map! { |s| ::Rack::Utils.unescape_path(s) } if path.include?("%")
+          segments.each { |s| s.force_encoding(Encoding::UTF_8) } unless path.encoding == Encoding::UTF_8 && !path.include?("%")
           segments
         end
 

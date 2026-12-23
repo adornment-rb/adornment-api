@@ -1,5 +1,158 @@
 # Changelog
 
+## 0.1.3 (2026-12-23)
+
+Outputs are read by adornment-model, requests and responses are bounded and checked more
+strictly, and the OpenAPI document is corrected. Entries marked "Changed" and the new boot
+errors can need a change in an app that ran on 0.1.0.
+
+What an endpoint returns.
+
+- Requires adornment-model 0.2, which now reads what an endpoint returns (`validate_attributes`): an
+  object or a Hash is read, validated and written in one pass, where adornment-api used to copy it
+  into a Hash first. Valid responses are the same, and faster, most of all long lists.
+  `App.new` takes longer, mostly because each output model gets its reading code when the app is
+  built: 75 ms for the shop example where it was 62, 128 ms for 200 endpoint classes where it was
+  110 (Ruby 4.0.5 without YJIT).
+- Changed, for outputs only:
+  - A Hash with a field under both its Symbol and its String key gives the Symbol's value (it was the
+    String's).
+  - `Unset` under one of a Hash's keys means the key is not there, so the field's other key is tried.
+  - An invalid output's `input` is read from the returned object again when it is asked for.
+
+What a request can make the server do.
+
+- A JSON:API request body is read in time that grows with its size. A body whose resources link
+  to each other along more chains than its size allows is a 422 (`too_many_resources`, at
+  `included`): a resource is read once for every chain of relationships that leads to it, and
+  nine people who are all friends of each other took 27 seconds. The allowance is 10 000 reads and
+  4 more for each included resource; a body that was read in reasonable time is read as before.
+  A chain of included resources deeper than the class's `max_depth` is the model's
+  `depth_exceeded` at any length, where a long one overflowed the stack.
+- `include` follows at most 64 relationships in one path and lists at most 256 paths; more is the
+  400 of an unknown relationship. A long path overflowed the stack. `include` and `fields[TYPE]`
+  that are not UTF-8 text are that 400 too (they were a 500).
+- A path value, a route with letters outside ASCII, a header value and a scheme's credential are
+  UTF-8 text when a server passes them as bytes: `/caf%C3%A9` reaches a
+  `Path[String]` and the route `/café`, where both were refused (422 `string_unicode`, 404).
+  Bytes that are not UTF-8 are still refused.
+- Changed: every security scheme an operation needs is asked for its credential before any
+  parameter is validated, any body parsed or any dependency built, also a scheme that only a
+  dependency takes or that is listed after a dependency. A request without credentials is a 401
+  whatever else is wrong with it; it was a 422 when a dependency's parameter was invalid too.
+  Requests with credentials are answered as before.
+- An action or a dependency that raises a `ScriptError` (`NotImplementedError`, `LoadError`) or
+  overflows the stack is answered and logged like any other unhandled exception (raised in
+  strict mode); it used to reach the server. Signals, `exit` and `NoMemoryError` still pass.
+- `error_renderer: :json_api`: a validation error for input with a number JSON cannot write
+  (`1e400` is read as infinity) is the 422, with the number as `"Infinity"` in `meta.input`; it
+  was a 500.
+- Changed: `error_renderer: :json_api` repeats a rejected input in `meta.input` only when it is a
+  String (its first 200 characters), a number or a boolean. An object or a list is not repeated (a
+  whole request body came back in the error), a missing field repeats nothing, and an uploaded
+  file is `"<file>"`, where the part's headers and a Ruby object were written. The document says
+  so: `meta.input` is a string, a number or a boolean.
+- A JSON number of more than 10 000 digits is a 422 `json_invalid` before the body is parsed: a
+  megabyte of digits took the parser 0.2 seconds, two thousand times what the same size of text
+  takes. The same digits inside a JSON String are text, as before.
+- A NUL byte in a path value, a header value, the query string, the `Cookie` header or a form body
+  (an uploaded file's name too) is a 422; it reached the action. JSON text is not touched.
+- JSON:API request bodies: a second `included` resource with the type and id of an earlier one is
+  a 422 (`duplicate_resource`, one error for a resource however often it is repeated); the first
+  one was read and the second ignored. A lenient document
+  still reads the first. A resource identifier without an id finds no included resource; it used
+  to find an included resource without an id.
+- Basic authentication takes UTF-8 credentials (`üser:pässword` was a 401) and refuses what is
+  not Base64 (`dTpw!!@@` was read as `u:p`). A credential of spaces, and `Authorization: Bearer`
+  with no token, is a missing credential: a 401, or `nil` with `auto_error: false`
+  (`OAuth2PasswordBearer` gave the action an empty token). So is a credential that is not UTF-8
+  text.
+- A `multipart/form-data` part that Rack's parser cannot read (one without a name) is a 422
+  `form_invalid`; it was a 500.
+
+What a response can carry.
+
+- A header value with a line break or a NUL is never sent: a declared or undeclared header, an
+  error's header, the URL of an `Output Redirect` and the challenge of a `NotAuthenticated` are a
+  500 with a line in `rack.errors` instead (a server would read what follows the line break as
+  another header). A scheme whose challenge is not one line (`HTTPBasic.new(realm: "a\nb")`) is
+  an `ArgumentError`.
+- An `Any` output field with a value JSON cannot hold is a 500 that names the operation
+  (`ResponseValidationError`): `NaN`, a String that is not UTF-8 text, and an object that was
+  written as its `to_s` (`"#<Order:0x000...>"` in a 200). Plain data, numbers, Symbols, Times,
+  Dates, model instances and objects with a `to_json` of their own are written as before.
+- `Output File` takes a String, an IO, a list of Strings or another Rack body. A Hash, a list of
+  other things, a Range, a Set and a Struct were handed to the server as the body; they are a 500.
+- The message of a logged exception is one line: a line break or another control character in it
+  is written as its escape, so a message that repeats what a client sent cannot start a log line.
+
+Declarations.
+
+- Changed: `scopes:` that nothing can check are a boot problem. `Security[SCHEME, scopes: [...]]`
+  on a scheme itself (a scheme reads the credential, it compares nothing), and scopes on a
+  dependency that does not take `SecurityScopes`, and builds none that does, documented a
+  requirement no code enforced. Declare them on a dependency that takes `SecurityScopes` and
+  compares them with what the token grants. Scopes on a `StubDep` are left alone.
+- Changed: a `from` mapping belongs to the apps that use its error class: the errors an app's
+  operations and dependencies declare, the return types of its handlers and the built-in ones.
+  It used to convert for every app in the process, so one app's error class changed what another
+  app answered, and two apps could not map one exception differently. An exception whose mapping
+  is on a class the app does not declare is now an unhandled exception (a 500; raised in strict
+  mode), and the log line names the mapping that was left out. `Raises SomeException` still
+  finds its mapping wherever it is declared.
+- `Output X, headers: "X-Total"` (anything but a Hash of name => type) is a boot problem with its
+  place; it was a `TypeError` from inside the compiler. A header name must be one HTTP allows.
+- The docs page loads one exact version of Swagger UI (`swagger-ui-dist@5.36.0`), each file with
+  its Subresource Integrity hash; it loaded whatever `@5` was that day, to run on the API's own
+  origin. The README says that `/docs`, `/openapi.json` and the OAuth2 redirect page are public
+  whatever the app's dependencies require, and how to turn them off.
+- How a path is matched (decoded segments, empty ones skipped) is documented, with what that means
+  for a proxy rule that compares the raw path.
+- The shop example bounds its page numbers (`le: 100_000`): `?page=` with twenty digits was a 500
+  from the action's arithmetic.
+
+The OpenAPI document. It describes the same API as before, more exactly; some names in it change, so a client
+generated from it may too.
+
+- Component names: a model that reads and writes alike is one component, used as an input and an output, not two
+  (`Address` and `Address_6`). `<Name>Input` and `<Name>Output` also when only a model nested in it differs, and for
+  models of errors, of JSON:API meta and of query parameters. Two schemas of one name are `<Name>` and `<Name>_2`.
+  Characters OpenAPI does not allow in a name are `_`, where the `$ref`s to it were broken.
+- Fixed: building the document could loop for ever when a schema's name was already taken.
+- Fixed: an error with the status of an `Output` replaced the output's description. Both are documented.
+- Several errors of one status are `anyOf`, not `oneOf`, which refused a body that fits two of them. An error of the
+  app's with a built-in error's code no longer takes its component (JSON:API error renderer).
+- `security`: schemes that must all be sent are one requirement, not alternatives. A scheme with
+  `auto_error: false` is optional, and documents no 401 (Basic does: it refuses malformed credentials).
+- `GET /items/{id}` and `DELETE /items/{item_id}` are one path, as OpenAPI requires. A path parameter with
+  `include_in_schema: false` is documented all the same.
+- Fixed: a form model with a model nested in it had `$ref`s to nothing.
+- Defaults are shown as a request sends them, in the body's casing, and those of Date and Time parameters too.
+- The 406 and 415 that JSON:API operations may answer are documented, both on every operation with a JSON:API
+  `Output`: the 415 answers the `Content-Type` header, also where no body is read.
+- `Output OneOf[A, B]` is `anyOf`, not `oneOf`, which refused a body that fits two of the schemas: a model with
+  fewer fields takes what one with more writes. The shop example's `GET /users/{id}` answered a body its own
+  document refused.
+- An endpoint class named `Endpoint` is tagged `Endpoint`, not with an empty name. `OneOf[A, A]` is `A`.
+- `Operation id:` on a method with several verbs (`Route %i[put patch]`) gets the verb, `save_put` and
+  `save_patch`, as generated ids do; it was a "duplicate operationId" boot error.
+- A header parameter named `Accept`, `Content-Type` or `Authorization` is left out of the document, which OpenAPI
+  tells a reader to ignore there. The action reads it as before.
+- A JSON:API request's relationship says which linked resources must be in `included`: those of a class with
+  required fields, which a 422 asks for when only the identifier is sent.
+- Boot errors, each for a declaration that was accepted and then documented wrongly or not served as declared:
+  - `examples:`, `json_schema_extra:` and `Operation extra:` values that are not plain data (an object was written
+    as `"#<Object:0x…>"`, differently on every boot);
+  - `Output selection: true` together with a `Query` parameter named `include`, `fields` or `fields[...]`, which
+    both read the same text;
+  - one path segment declared with two types, by the action and by a dependency (`Path[Integer]` and
+    `Path[String, max_length: 3]`): the document describes it once;
+  - an `Output` with a body on a status that has none in HTTP (1xx, 204, 304): the body was sent after a 204;
+  - a required scope that the OAuth2 scheme's flows do not declare. A scheme that declares no scopes is left alone.
+- Boot errors: `Operation`, `info:` and `servers:` values that OpenAPI cannot hold (a description that is not a
+  String), and one path for two of `openapi_url:`, `docs_url:` and `swagger_ui_oauth2_redirect_url:`, where one page
+  replaced the other. A scheme's `scheme_name: ""` is an `ArgumentError`: it was an empty key in the document.
+
 ## 0.1.0 (2026-12-22)
 
 First release of `adornment-api`: typed HTTP APIs for Rack, declared with adornment-core

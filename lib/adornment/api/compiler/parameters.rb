@@ -129,7 +129,7 @@ module Adornment
             type = Rules.unwrap(annotation.type)
             key = Rules.wire(kind, casing ? Casing.convert(name, casing) : name.to_s, options[:alias]).dup.freeze
             list = Rules.list?(type)
-            klass = { path: Runtime::PathParam, body: Runtime::BodyParam }.fetch(kind, Runtime::KeyedParam)
+            klass = { path: Runtime::PathParam, body: Runtime::BodyParam, header: Runtime::HeaderParam }.fetch(kind, Runtime::KeyedParam)
             loc = kind == :body ? ["body"] : [READ.fetch(kind)[1], key] # the whole body is the value (embedding adds the key)
             param(klass, name, kind, frame, annotation, key: key, lookup: Rules.lookup(kind, key).dup.freeze,
                                                         list_lookup: (%i[query form].include?(kind) && list ? "#{key}[]".freeze : nil),
@@ -274,7 +274,21 @@ module Adornment
               problems << "#{where}: the route template #{template.source} has {#{template.param_names.join('}, {')}} " \
                           "but the Path parameters are #{declared.map { |n| "#{n}:" }.join(', ').then { |s| s.empty? ? 'none' : s }}"
             end
+            check_path_types(where, params, problems)
             params.map { |p| p.kind == :path ? p.with(index: template.param_names.index(p.name)) : p }
+          end
+
+          # The action and its dependencies may all read one path segment, and each validates it as
+          # it declared it; the document has one parameter for the segment, so they declare one type.
+          def check_path_types(where, params, problems)
+            params.select { |p| p.kind == :path }.group_by(&:name).each do |name, same|
+              schemas = same.map { |p| [p.frame ? "#{p.frame.name || p.frame.inspect}#initialize" : where, p.json_schema] }
+              next if schemas.map(&:last).uniq.size < 2
+
+              problems << "#{where}: the Path parameter #{name}: is declared with different types " \
+                          "(#{schemas.map { |owner, schema| "#{owner}: #{JSON.generate(schema)}" }.join('; ')}); " \
+                          "it is one segment of the path, and the document describes it once: declare it the same way in each"
+            end
           end
 
           # The names a flattened model's adapter must not receive as extra input: those of the other

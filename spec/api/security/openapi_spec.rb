@@ -23,7 +23,7 @@ module SecurityOpenapiSpec
 
       it "documents a 401 on operations that use a scheme, none on those that do not" do
         me = doc.dig("paths", "/users/me", "get", "responses", "401")
-        expect(me["content"]["application/json"]["schema"]).to eq("oneOf" => [{ "$ref" => "#/components/schemas/NotAuthenticated" },
+        expect(me["content"]["application/json"]["schema"]).to eq("anyOf" => [{ "$ref" => "#/components/schemas/NotAuthenticated" },
                                                                               { "$ref" => "#/components/schemas/ErrorOut" }])
         expect(me["headers"]).to eq("WWW-Authenticate" => { "required" => true, "schema" => { "type" => "string" } })
         expect(doc.dig("components", "schemas", "NotAuthenticated", "required")).to eq(["detail"])
@@ -63,7 +63,7 @@ module SecurityOpenapiSpec
       it "serves Swagger UI's OAuth2 redirect page, configurable and reserved" do
         app = SecurityFixture::App.new
         page = request(app, :get, "/docs/oauth2-redirect")
-        expect([page.status, page.body]).to match([200, a_string_including("swagger-ui-dist@5/oauth2-redirect.js")])
+        expect([page.status, page.body]).to match([200, a_string_including("swagger-ui-dist@5.36.0/oauth2-redirect.js")])
         moved = SecurityFixture::App[swagger_ui_oauth2_redirect_url: "/auth/callback"].new
         expect(request(moved, :get, "/auth/callback").status).to eq(200)
         callback = JSON.generate("/auth/callback", script_safe: true) # "\/auth\/callback" before json 3.3

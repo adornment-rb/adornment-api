@@ -55,6 +55,8 @@ module Adornment
       RULES = {
         string: -> (v) { "must be a non-empty String" unless v.is_a?(String) && !v.empty? },
         optional_string: -> (v) { "must be a String or nil" unless v.nil? || v.is_a?(String) },
+        # a key of `components.securitySchemes`
+        optional_name: -> (v) { "must be a non-empty String or nil" unless v.nil? || (v.is_a?(String) && !v.empty?) },
         boolean: -> (v) { "must be true or false" unless [true, false].include?(v) },
         scopes: lambda do |v|
           "must be a Hash of scope name => description Strings" unless v.is_a?(Hash) && v.all? { |k, d| k.is_a?(String) && d.is_a?(String) }

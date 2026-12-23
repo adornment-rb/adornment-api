@@ -7,6 +7,7 @@ require "adornment/model"
 
 require_relative "api/version"
 require_relative "api/http"
+require_relative "api/limits"
 require_relative "api/errors"
 
 module Adornment
@@ -60,6 +61,7 @@ require_relative "api/validation"
 require_relative "api/json_api"
 require_relative "api/endpoint"
 require_relative "api/response"
+require_relative "api/runtime/scan"
 require_relative "api/runtime/sources"
 require_relative "api/runtime/context"
 require_relative "api/runtime/router"

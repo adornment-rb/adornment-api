@@ -388,7 +388,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
+                  "anyOf": [
                     {
                       "$ref": "#/components/schemas/OperationsFixture.CatOut"
                     },
@@ -452,7 +452,10 @@
               "$ref": "#/components/schemas/ValidationError"
             }
           }
-        }
+        },
+        "required": [
+          "detail"
+        ]
       },
       "OperationsFixture.CatOut": {
         "type": "object",

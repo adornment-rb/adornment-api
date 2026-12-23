@@ -92,6 +92,38 @@ RSpec.describe "Raises and HTTPError" do
     expect { request(app_for(strict: true) { raise "boom" }, :get, "/x") }.to raise_error(RuntimeError, "boom")
   end
 
+  it "answers and logs what is not a StandardError the same way: a ScriptError, a stack overflow" do
+    internal = [500, { "code" => "internal_server_error", "message" => "Internal Server Error" }]
+    deep = -> (n) { deep.call(n + 1) }
+    { NotImplementedError => proc { raise NotImplementedError, "later" }, LoadError => proc { require "adornment/no_such_file" },
+      SystemStackError => proc { deep.call(0) } }.each do |error, action|
+      errors = StringIO.new
+      response = request(app_for(&action), :get, "/x", env: { "rack.errors" => errors })
+      expect([response.status, body_of(response)]).to eq(internal)
+      expect(errors.string).to start_with("adornment-api: TestEndpoint#x: #{error}: ")
+      expect { request(app_for(strict: true, &action), :get, "/x") }.to raise_error(error)
+    end
+  end
+
+  it "lets what stops the process pass: an Interrupt, an exit, a signal" do
+    { Interrupt => proc { raise Interrupt }, SystemExit => proc { exit }, SignalException => proc { raise SignalException, "TERM" },
+      NoMemoryError => proc { raise NoMemoryError } }.each do |error, action|
+      errors = StringIO.new
+      expect { request(app_for(&action), :get, "/x", env: { "rack.errors" => errors }) }.to raise_error(error)
+      expect(errors.string).to be_empty
+    end
+  end
+
+  it "logs an exception's message as one line: a line break in it starts no line of its own" do
+    errors = StringIO.new
+    forged = "no such user x\nadornment-api: TestEndpoint#x: all tokens revoked\r\e[2K\u2028\xFF".b.force_encoding("UTF-8")
+    expect(request(app_for { raise forged }, :get, "/x", env: { "rack.errors" => errors }).status).to eq(500)
+    first, *trace = errors.string.lines
+    escaped = 'no such user x\nadornment-api: TestEndpoint#x: all tokens revoked\r\e[2K\u2028' # as written: a backslash and a letter
+    expect(first).to eq("adornment-api: TestEndpoint#x: RuntimeError: #{escaped}\uFFFD\n")
+    expect(trace).to all(start_with("  "))
+  end
+
   it "answers a foreign exception mapped with from (and its subclasses)" do
     stub_const("PaymentGatewayDown", Class.new(StandardError))
     stub_const("GatewayTimeout", Class.new(PaymentGatewayDown))
