@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "securerandom"
+
 module Adornment
   module API
     # OpenAPI 3.1 generation from the built registry. The output is deterministic: paths,
@@ -34,7 +36,8 @@ module Adornment
         "title" => "HTTPValidationError",
         "properties" => {
           "detail" => { "type" => "array", "title" => "Detail", "items" => { "$ref" => "#/components/schemas/ValidationError" } }
-        }
+        },
+        "required" => %w[detail]
       }.freeze
 
       # Schema for a scheme's HTTP 401 body: `{"detail": "Not authenticated"}`.
@@ -52,20 +55,45 @@ module Adornment
       PARAMETER_IN = { path: "path", query: "query", header: "header", cookie: "cookie" }.freeze
       # Parameter kind => its position in path, query, header, cookie order.
       PARAMETER_ORDER = PARAMETER_IN.keys.each_with_index.to_h.freeze
+      # OpenAPI: a header parameter named Accept, Content-Type or Authorization "SHALL be ignored"
+      # (the media types and the security schemes describe them). The action still reads it.
+      IGNORED_HEADERS = %w[accept content-type authorization].freeze
+
+      # What a component key may not hold (OpenAPI: `^[a-zA-Z0-9._-]+$`).
+      INVALID_KEY = /[^a-zA-Z0-9._-]/
+
+      # @return [String] `name` as a component key
+      def self.component_key(name) = name.gsub(INVALID_KEY, "_")
+
+      # The schema of a value that fits one of `schemas` or more: the schemas of an `Output OneOf`,
+      # errors that share a status, or an `Output` and an error. Not `oneOf`, which refuses a value
+      # that fits two of them (a model with fewer fields takes what one with more writes).
+      # @param schemas [Array<Hash>]
+      # @return [Hash]
+      def self.any_of(schemas)
+        all = schemas.flat_map { |schema| schema.keys == ["anyOf"] ? schema["anyOf"] : [schema] }.uniq
+        all.one? ? all.first : { "anyOf" => all }
+      end
 
       # Names components: after the schema's own name (a contract or Model class), then a constant
       # that holds it, then a name derived from where it is used. Identical schemas share one
-      # component. Lives only while one document is generated, and so does its constant index.
+      # component; a second schema with a name that is taken gets `_2`, a third `_3`. Lives only
+      # while one document is generated, and so does its constant index.
       #
       # Model classes go through adornment-model's schema generator
       # ({Adornment::Model::JSONSchema::Generator}), which places nested models in components too
       # (`$ref`s, so recursion terminates). A model used both as input and as output whose two
-      # schemas differ gets two components, `<Name>Input` and `<Name>Output`; JSON:API resources
-      # and documents are `<Name>Resource`, `<Name>Document`, `<Name>CollectionDocument`.
+      # schemas differ, in a model inside it at least, gets two components, `<Name>Input` and
+      # `<Name>Output`; JSON:API resources and documents are `<Name>Resource`, `<Name>Document`,
+      # `<Name>CollectionDocument`.
       #
       # A casing ({Casing}) has a generator of its own, which renames properties and documents
       # map keys. A model written in more than one style gets one component per style; those not in
       # the app's style are suffixed with the style (`AddressCamel`, `AddressDeclared`).
+      #
+      # So a model's name depends on every use of the model in the document. Until the last one is
+      # known, references hold a placeholder, which {#named} replaces. It carries a random token, so
+      # no text of the application's (a description, a default) is taken for one.
       # @api private
       class Components
         PREFIX = "#/components/schemas/"
@@ -73,44 +101,50 @@ module Adornment
         # takes one, whichever is registered first (it gets a `_N` suffix instead).
         RESERVED = /\A(?:ValidationError|HTTPValidationError|NotAuthenticated|ErrorOut|Body_.+|Error_.+)\z/
 
-        NO_STYLES = [].freeze
+        # A model's schema that the document refers to. `kind`: `:input`, `:output` or a key of
+        # {JSONAPI::Schema::SUFFIXES}; `style`: its casing (nil: the declared names); `meta`: a
+        # JSON:API document's declared meta; `base`: its name without suffixes.
+        Use = Data.define(:model, :kind, :style, :meta, :base) do
+          def json_api? = JSONAPI::Schema::SUFFIXES.key?(kind)
+        end
 
         def self.ref(name) = { "$ref" => "#{PREFIX}#{name}" }
 
-        # @param split [Hash{Class => true}] model classes whose input and output schemas differ
-        # @param styles [Hash{Class => Array<Symbol, nil>}] the casings each model class is
-        #   written in (nil: the declared names)
         # @param default [Symbol, nil] `App[casing:]`
-        def initialize(split = {}.compare_by_identity, styles = {}.compare_by_identity, default = nil)
-          @schemas = {}
-          @names = {}.compare_by_identity
+        def initialize(default = nil)
+          @default = default
+          @schemas = {}   # name => schema, but for the models' schemas
+          @added = {}     # what {#add} was given => its name
+          @contracts = {}.compare_by_identity
           @constants = {}.compare_by_identity
-          @split = split
-          @model_names = {}
-          @json_api = {}
+          @token = "~#{SecureRandom.alphanumeric(12)}." # no component key has a `~`
+          @uses = {}      # placeholder => Use
+          @json_api = {}  # the arguments of {#json_api_ref} => its placeholder
+          @generators = Hash.new do |all, style|
+            all[style] = Model::JSONSchema::Generator.new(prefix: PREFIX, casing: style || :declared,
+                                                          namer: -> (model, direction) { use(model, direction, style) })
+          end
           @near = nil
           @fallback = nil
-          @styles = styles
-          @default = default
-          @generators = { nil => Model::JSONSchema::Generator.new(prefix: PREFIX, namer: method(:model_name)) }
         end
 
-        # @return [Hash{String => Hash}] every component, model definitions included
+        # Every component, model definitions included. Call it last: it names the models.
+        # @return [Hash{String => Hash}]
         def schemas
-          until (pending = @json_api.reject { |_, name| @schemas.key?(name) }).empty?
-            pending.each { |(model, kind, casing, meta), name| @schemas[name] = JSONAPI::Schema.build(self, model, kind, casing, meta) }
-          end
-          @generators.each_value.reduce(@schemas) { |all, generator| all.merge(generator.definitions) }
+          json_api = json_api_schemas
+          models = @generators.each_value.map(&:definitions).reduce(json_api, :merge)
+          @names = names
+          @schemas.merge(models.transform_keys(&@names))
         end
+
+        # @param json [String] a document, its {#schemas} included
+        # @return [String] the document with the models' names in its references
+        def named(json) = json.gsub(/#{Regexp.escape(@token)}\d+/) { |placeholder| @names.fetch(placeholder) }
 
         # @param style [Symbol, nil] the casing of the value
         # @return [Adornment::Model::JSONSchema::Generator] for parameter types holding models
         #   (`Body[List[ItemIn]]`)
-        def model_generator(style = nil)
-          @generators[style] ||= Model::JSONSchema::Generator.new(
-            prefix: PREFIX, namer: -> (model, direction) { model_name(model, direction, style) }, casing: style || :declared
-          )
-        end
+        def model_generator(style = nil) = @generators[style]
 
         # @return [Hash] a `$ref` to the adapter's component
         def ref(adapter, near:, fallback:)
@@ -119,7 +153,7 @@ module Adornment
             return json_api_ref(adapter.model, adapter.lenient ? :lenient_request : :request, near: near, casing: adapter.casing)
           end
 
-          self.class.ref(@names[adapter.identity] ||= register(adapter, near, fallback))
+          self.class.ref(@contracts[adapter.identity] ||= register(adapter, near, fallback))
         end
 
         # @return [Hash] a `$ref` to a model class's component in `direction`
@@ -137,49 +171,91 @@ module Adornment
         # @param meta [Class, nil] a document's declared meta (documents of one resource with
         #   different meta are different components)
         def json_api_ref(model, kind, near: nil, casing: nil, meta: nil)
-          name = @json_api[[model, kind, casing, meta]] ||= begin
-            base = base_name(model, near, nil)
-            base = "#{base}#{(casing || :declared).capitalize}" if casing != @default && @styles.fetch(model, NO_STYLES).size > 1
-            unique(JSONAPI::Schema.name(base, kind)).tap { |n| @model_names[n] = true }
-          end
-          self.class.ref(name)
+          self.class.ref(@json_api[[model, kind, casing, meta]] ||= use(model, kind, casing, meta, near: near))
         end
 
-        # Adds a schema under a fixed name, such as `Body_<operationId>` or a validation error name.
+        # Adds a schema under a name of its own, such as `Body_<operationId>` or a validation
+        # error's. Another schema already there keeps it: this one gets a suffix.
         # @return [Hash] a `$ref` to it
         def add(name, schema)
-          @schemas[name] = schema
-          self.class.ref(name)
+          key = @added[[name, schema]] ||= free(OpenAPI.component_key(name), @schemas)
+          @schemas[key] = schema
+          self.class.ref(key)
         end
 
         private
 
         def register(adapter, near, fallback)
           base = adapter.default_name || constant_name(adapter.identity, near) || fallback
-          name = unique(base)
+          name = unique(base, @schemas)
           @schemas[name] = adapter.json_schema(base)
           name
         end
 
-        def unique(base)
-          name = base
-          name = "#{base}_#{@schemas.size + @model_names.size}" while taken?(name) || (name.equal?(base) && RESERVED.match?(name))
-          name
+        # Called by a model generator once per (class, direction).
+        # @return [String] the placeholder of a new {Use}
+        def use(model, kind, style, meta = nil, near: @near)
+          base = model.name&.gsub("::", ".") || (near && constant_name(model, near)) || @fallback || "AnonymousModel"
+          placeholder = "#{@token}#{@uses.size}"
+          @uses[placeholder] = Use.new(model: model, kind: kind, style: style, meta: meta, base: base)
+          placeholder
         end
 
-        def taken?(name) = @schemas.key?(name) || @model_names.key?(name)
+        # A JSON:API schema refers to others, so building one may add more to build.
+        # @return [Hash{String => Hash}] placeholder => schema
+        def json_api_schemas
+          built = {}
+          until (pending = @json_api.reject { |_, placeholder| built.key?(placeholder) }).empty?
+            pending.each { |(model, kind, casing, meta), placeholder| built[placeholder] = JSONAPI::Schema.build(self, model, kind, casing, meta) }
+          end
+          built
+        end
 
-        def base_name(model, near, fallback) = model.name&.gsub("::", ".") || (near && constant_name(model, near)) || fallback || "AnonymousModel"
+        # @return [Hash{String => String}] placeholder => component name, one for all uses of one schema
+        def names
+          uses = @uses.each_value.group_by(&:model)
+          styled = uses.select { |_, same| same.map(&:style).uniq.size > 1 }
+          split = uses.select { |model, same| (%i[input output] - same.map(&:kind)).empty? && differ?(model) }
+          taken = @schemas.dup
+          names = {}
+          @uses.transform_values do |use|
+            kind = use.kind if use.json_api? || split.key?(use.model)
+            style = (use.style || :declared).capitalize if use.style != @default && styled.key?(use.model)
+            names[[use.model, kind, use.style, use.meta]] ||= unique(full_name(use.base, kind, style), taken).tap { |name| taken[name] = true }
+          end
+        end
 
-        # Called by a model generator once per (class, direction).
-        # @param style [Symbol, nil] the generator's casing
-        def model_name(model, direction, style = nil)
-          base = base_name(model, @near, @fallback)
-          base = "#{base}#{direction == :input ? 'Input' : 'Output'}" if @split.key?(model)
-          base = "#{base}#{(style || :declared).capitalize}" if style != @default && @styles.fetch(model, NO_STYLES).size > 1
-          name = unique(base)
-          @model_names[name] = true
-          name
+        def full_name(base, kind, style)
+          case kind
+          when nil then "#{base}#{style}"
+          when :input, :output then "#{base}#{kind.capitalize}#{style}"
+          else JSONAPI::Schema.name("#{base}#{style}", kind)
+          end
+        end
+
+        # Whether what a model reads and what it writes have different schemas: its own or those of
+        # a model inside it.
+        def differ?(model)
+          input, output = %i[input output].map do |direction|
+            generator = Model::JSONSchema::Generator.new(namer: -> (klass, _) { klass.object_id.to_s })
+            generator.ref(model, direction)
+            generator.definitions
+          end
+          input != output
+        end
+
+        # @param taken [Hash{String => Object}] by component name
+        def unique(base, taken)
+          name = OpenAPI.component_key(base)
+          RESERVED.match?(name) ? numbered(name, taken) : free(name, taken)
+        end
+
+        def free(name, taken) = taken.key?(name) ? numbered(name, taken) : name
+
+        def numbered(name, taken)
+          number = 2
+          number += 1 while taken.key?("#{name}_#{number}")
+          "#{name}_#{number}"
         end
 
         def constant_name(object, near)
@@ -225,6 +301,9 @@ module Adornment
           Outputs::JSONAPIBody => :json_api_content, Outputs::OneOfDocumentsBody => :one_of_documents_content
         }.freeze
 
+        # The type node of a default without one of its own: an upload's, or a whole model's.
+        ANY = { kind: :any, nullable: true, constraints: {}.freeze }.freeze
+
         # @param handlers [Array<Runtime::Handler>]
         # @param info [Hash] `title:`, `version:`, `description:`
         # @param servers [Array<Hash>, nil] `{ url:, description: }`
@@ -237,113 +316,35 @@ module Adornment
           @info = info
           @servers = servers
           @tag_docs = tag_docs
-          @components = Components.new(Generator.split(@handlers), Generator.styles(@handlers), casing)
+          @components = Components.new(casing)
           @schemes = {}
-        end
-
-        # The model classes of `handlers` (nested ones included) used both as input and as output
-        # with different schemas.
-        # @return [Hash{Class => true}]
-        def self.split(handlers)
-          used = { input: {}.compare_by_identity, output: {}.compare_by_identity }
-          handlers.each do |handler|
-            handler.plan.params.each do |param|
-              collect(param.adapter.model, :input, used) if param.adapter.is_a?(ModelAdapter)
-              collect_request(param.adapter.model, used) if param.adapter.is_a?(JSONAPI::RequestAdapter)
-              collect_node(param.caster.adapter.node, :input, used) if param.caster.is_a?(Caster)
-            end
-            adapters = handler.output.responses.values.flat_map { |body| body.respond_to?(:adapters) ? body.adapters : [body.adapter] }
-            adapters.each { |adapter| collect(adapter.model, :output, used) if adapter.is_a?(ModelAdapter) }
-          end
-          probe = Model::JSONSchema::Generator.new(prefix: "#/")
-          used[:input].each_key.select { |model| used[:output].key?(model) && probe.object(model, :input) != probe.object(model, :output) }
-                      .to_h { |model| [model, true] }.compare_by_identity
-        end
-
-        # The casings each model class (nested ones included) is written in, in request
-        # bodies and responses.
-        # @return [Hash{Class => Array<Symbol, nil>}]
-        def self.styles(handlers)
-          found = {}.compare_by_identity
-          handlers.each do |handler|
-            handler.plan.params.each do |param|
-              if param.adapter.is_a?(ModelAdapter) || param.adapter.is_a?(JSONAPI::RequestAdapter)
-                style_node({ kind: :dto, class: param.adapter.model }, param.adapter.casing, found)
-              elsif param.caster.is_a?(Caster)
-                style_node(param.caster.adapter.node, param.caster.casing, found)
-              end
-            end
-            adapters = handler.output.responses.values.flat_map { |body| body.respond_to?(:adapters) ? body.adapters : [body.adapter] }
-            adapters.each { |a| style_node({ kind: :dto, class: a.model }, a.casing, found) if a.is_a?(ModelAdapter) }
-            documents = handler.output.responses.values.flat_map { |body| body.respond_to?(:bodies) ? body.bodies : [body] }
-            documents.select { |body| body.respond_to?(:meta) && body.meta }
-                     .each { |body| style_node({ kind: :dto, class: body.meta.model }, body.meta.casing, found) }
-          end
-          found
-        end
-
-        def self.style_node(node, style, found)
-          case node[:kind]
-          when :dto
-            styles = found[node[:class]] ||= []
-            return if styles.include?(style)
-
-            styles << style
-            node[:class].schema[:fields].each { |field| style_node(field[:type], style, found) }
-            meta = JSONAPI.resource(node[:class])&.meta # a resource's declared meta
-            style_node({ kind: :dto, class: meta }, style, found) if meta
-          when :list then style_node(node[:item], style, found)
-          when :map then style_node(node[:value], style, found)
-          when :any_of then node[:members].each { |member| style_node(member.node, style, found) }
-          end
-        end
-
-        def self.collect(model, direction, used)
-          return if used[direction].key?(model)
-
-          used[direction][model] = true
-          model.schema[:fields].each { |field| collect_node(field[:type], direction, used) }
-        end
-
-        # The models inside the attributes of a JSON:API request document (the resources themselves have
-        # components of their own).
-        def self.collect_request(model, used, seen = {}.compare_by_identity)
-          return if seen.key?(model)
-
-          seen[model] = true
-          definition = JSONAPI.definition(model)
-          definition.attributes.each { |field| collect_node(field[:type], :input, used) }
-          definition.relationships.each { |relationship| collect_request(relationship.target, used, seen) }
-        end
-
-        # The model classes of a type node, at any level.
-        def self.collect_node(node, direction, used)
-          case node[:kind]
-          when :dto then collect(node[:class], direction, used)
-          when :list then collect_node(node[:item], direction, used)
-          when :map then collect_node(node[:value], direction, used)
-          when :any_of then node[:members].each { |member| collect_node(member.node, direction, used) }
-          end
         end
 
         # @return [Hash] frozen, string keys
         def document
-          paths = @handlers.group_by { |handler| handler.template.openapi }.sort.to_h do |path, handlers|
-            [path, handlers.sort_by { |handler| VERB_ORDER.index(handler.verb) }.to_h { |handler| [handler.verb.downcase, operation(handler)] }]
+          # The framework's errors take their component names first: a declared one may have the same code.
+          @handlers.flat_map { |handler| implicit_errors(handler).keys }.uniq.each { |klass| @renderer.openapi_ref(klass, @components) }
+          # One path item for `/items/{id}` and `/items/{item_id}`: OpenAPI takes them for one path.
+          # The first operation mounted names its parameters.
+          same_path = @handlers.group_by { |handler| handler.template.key }.each_value.to_h { |handlers| [handlers.first.template, handlers] }
+          paths = same_path.sort_by { |template, _| template.openapi }.to_h do |template, handlers|
+            sorted = handlers.sort_by { |handler| VERB_ORDER.index(handler.verb) }
+            [template.openapi, sorted.to_h { |handler| [handler.verb.downcase, operation(handler, template)] }]
           end
           components = { "schemas" => @components.schemas.sort.to_h }
           components["securitySchemes"] = @schemes.sort.to_h unless @schemes.empty?
           doc = { "openapi" => VERSION, "info" => @info.compact.transform_keys(&:to_s) }
-          doc["servers"] = @servers.map { |server| server.transform_keys(&:to_s) } if @servers
+          doc["servers"] = @servers.map { |server| server.compact.transform_keys(&:to_s) } if @servers
           doc["paths"] = paths
           doc["components"] = components
           doc["tags"] = @tag_docs.map { |name, description| { "name" => name, "description" => description } } unless @tag_docs.empty?
-          JSON.parse(JSON.generate(doc), freeze: true)
+          JSON.parse(@components.named(JSON.generate(doc)), freeze: true)
         end
 
         private
 
-        def operation(handler)
+        # @param template [RouteTemplate::Template] the path item's
+        def operation(handler, template)
           metadata = handler.metadata
           out = {
             "operationId" => handler.operation_id,
@@ -354,39 +355,62 @@ module Adornment
           }.compact
           security = security(handler)
           out["security"] = security unless security.empty?
-          params = parameters(handler)
+          params = parameters(handler, template)
           out["parameters"] = params unless params.empty?
           body = request_body(handler)
           out["requestBody"] = body if body
-          out["responses"] = responses(handler, !security.empty?)
+          out["responses"] = responses(handler)
           out.merge!(metadata.extra.transform_keys(&:to_s)) # Merge additional operation metadata.
         end
 
-        # OpenAPI operation `security`: one requirement per scheme name, with the union of the
-        # scopes required on every path to it. Adds the schemes to `components.securitySchemes`.
+        # OpenAPI operation `security`: the alternatives a request may choose from, each the schemes it
+        # must satisfy together. The schemes that answer 401 without credentials are in every one;
+        # a scheme with `auto_error: false` adds an alternative. When all are optional, the first
+        # alternative asks for nothing (`{}`), unless the operation declares a 401 of its own: then a
+        # dependency refuses a request that has none of them. A scheme has the union of the scopes
+        # required on every path to it. Adds the schemes to `components.securitySchemes`.
+        # @return [Array<Hash{String => Array<String>}>] empty for an operation without schemes
         def security(handler)
-          scopes = {}
-          Security.requirements(handler.plan.roots).each do |scheme, required|
-            @schemes[scheme.scheme_name] = scheme.openapi
-            list = (scopes[scheme.scheme_name] ||= [])
-            required.each { |scope| list << scope unless list.include?(scope) }
+          scopes = Hash.new { |all, name| all[name] = [] }
+          required = []
+          Security.requirements(handler.plan.roots).each do |scheme, needed|
+            name = OpenAPI.component_key(scheme.scheme_name)
+            @schemes[name] = scheme.openapi
+            scopes[name] |= needed
+            required |= [name] if scheme.auto_error
           end
-          scopes.map { |name, list| { name => list } }
+          return [] if scopes.empty?
+
+          always = scopes.slice(*required)
+          alternatives = scopes.except(*required).map { |name, needed| always.merge(name => needed) }
+          refused = always.empty? && handler.errors.each_value.any? { |spec| spec.status == 401 }
+          refused ? alternatives : [always, *alternatives]
         end
 
-        def default_tag(handler) = (handler.endpoint.name || "default").split("::").last.delete_suffix("Endpoint")
+        def default_tag(handler)
+          name = (handler.endpoint.name || "default").split("::").last
+          name == "Endpoint" ? name : name.delete_suffix("Endpoint")
+        end
 
-        def shown(handler) = handler.plan.params.reject { |param| param.options[:include_in_schema] == false }
+        # A path parameter is always shown: the path has its name.
+        def shown(handler)
+          handler.plan.params.reject do |param|
+            (param.options[:include_in_schema] == false && param.kind != :path) ||
+              (param.kind == :header && !param.fields && IGNORED_HEADERS.include?(param.key.downcase))
+          end
+        end
 
         # `parameters`: path, query, header and cookie parameters of the action and its
         # dependencies, grouped in that order (`Params` order within a group),
-        # each name once; a model's fields become one parameter each.
-        def parameters(handler)
+        # each name once; a model's fields become one parameter each. Path parameters have the names
+        # they have in `template`.
+        def parameters(handler, template)
           params = shown(handler).select { |param| PARAMETER_IN.key?(param.kind) }
           listed = params.sort_by.with_index { |param, i| [PARAMETER_ORDER.fetch(param.kind), i] }.flat_map do |param|
             next expand(param) if param.fields
 
-            parameter = { "name" => param.key, "in" => PARAMETER_IN.fetch(param.kind), "required" => param.required,
+            name = param.kind == :path ? template.param_names.fetch(param.index).name : param.key
+            parameter = { "name" => name, "in" => PARAMETER_IN.fetch(param.kind), "required" => param.required,
                           "schema" => decorate(param.json_schema(@components.model_generator), param).except("deprecated") }
             parameter["description"] = param.options[:description] if param.options.key?(:description)
             parameter["deprecated"] = true if param.options[:deprecated]
@@ -425,8 +449,7 @@ module Adornment
         def selects?(handler) = handler.output.responses.each_value.any? { |body| body.is_a?(Outputs::JSONAPIBody) && body.selection }
 
         def expand(param)
-          adapter = param.adapter
-          schema = adapter.is_a?(ModelAdapter) ? @components.model_generator(adapter.casing).object(adapter.model, :input) : param.json_schema
+          schema = fields_schema(param)
           required = schema.fetch("required", [])
           properties = schema.fetch("properties", {})
           param.fields.map do |field|
@@ -436,10 +459,17 @@ module Adornment
           end
         end
 
+        # The object schema of a model read field by field, the models inside it as components.
+        def fields_schema(param)
+          adapter = param.adapter
+          adapter.is_a?(ModelAdapter) ? @components.model_generator(adapter.casing).object(adapter.model, :input) : param.json_schema
+        end
+
         # A parameter's schema (its Field's, constraints included, see {Adornment::Model::JSONSchema})
         # with its documentation and default: titled after the wire name (or `title:`).
         # The default is the annotation's `default:` only (never the method's Ruby default), when it
-        # serializes to JSON and fits the type (`default: nil` of a non-nilable type is left out).
+        # serializes to JSON and fits the type (`default: nil` of a non-nilable type is left out),
+        # written as a request would send it.
         # A `$ref` (a model) takes the same keywords beside it (valid in OpenAPI 3.1), on a copy so
         # the shared component is untouched, and keeps the model's own title unless `title:` is given.
         def decorate(schema, param)
@@ -448,54 +478,38 @@ module Adornment
           out["title"] = options.fetch(:title) { API.field_title(param.key || param.name) } if options.key?(:title) || !out.key?("$ref")
           %i[description examples].each { |key| out[key.to_s] = options[key] if options.key?(key) }
           out.merge!(options[:json_schema_extra].transform_keys(&:to_s)) if options[:json_schema_extra]
-          out["default"] = plain(param.default) if documented_default?(param)
+          out.merge!(default(param)) unless param.required || (param.default.nil? && !param.nilable)
           out["deprecated"] = true if options[:deprecated]
           out
         end
 
-        def documented_default?(param)
-          return false if param.required
-          return false if param.default.nil? && !param.nilable
-
-          json_value?(plain(param.default))
+        # @return [Hash] `{ "default" => ... }`; empty for a value without a JSON form, or with two map
+        #   keys that are one in the casing
+        def default(param)
+          node, casing = if param.caster.is_a?(Caster) then [param.caster.adapter.node, param.caster.casing]
+                         else [ANY, param.adapter.is_a?(ModelAdapter) ? param.adapter.casing : nil]
+                         end
+          # What `wire` gives has its final names; a Time or Date is still to be written in its format.
+          field = { name: param.name, type: node[:format] ? node : ANY, default: wire(node, param.default, casing) }
+          @components.model_generator(casing).property(field, :input).slice("default")
+        rescue Model::Casing::KeyConflict
+          {}
         end
 
-        # A default as JSON data: model instances (a `Body[ItemIn]` default is an ItemIn) as their
-        # Hashes, in lists too; anything else as it is.
-        def plain(value)
-          return value.to_wire if Model.model?(value.class)
-          if value.is_a?(Array) && value.any? { |item| Model.model?(item.class) }
-            return value.map { |item| Model.model?(item.class) ? item.to_wire : item }
+        # A value with its model instances as the Hashes a request would send, and map keys too, in `casing`.
+        def wire(node, value, casing)
+          if Model.model?(value.class) then casing ? ModelAdapter.cased(value.class, casing).to_wire(value) : value.to_wire
+          elsif node[:kind] == :list && value.is_a?(Array) then value.map { |item| wire(node[:item], item, casing) }
+          elsif node[:kind] == :map && value.is_a?(Hash) then wire_map(node, value, casing)
+          else value
           end
-
-          value
         end
 
-        # Whether `value` serializes to JSON. A container that contains itself (directly or through
-        # others) has no JSON form; one reached twice without a cycle is serialized by value, so it
-        # is fine. `path` holds the containers being walked (by identity), `valid` those already
-        # found serializable.
-        def json_value?(value, path = nil, valid = nil)
-          case value
-          when nil, true, false, String, Integer, Symbol then true
-          when Float then value.finite?
-          when Array, Hash
-            path ||= {}.compare_by_identity
-            valid ||= {}.compare_by_identity
-            return true if valid.key?(value)
-            return false if path.key?(value)
-
-            path[value] = true
-            ok = if value.is_a?(Array)
-                   value.all? { |item| json_value?(item, path, valid) }
-                 else
-                   value.all? { |key, item| (key.is_a?(String) || key.is_a?(Symbol)) && json_value?(item, path, valid) }
-                 end
-            path.delete(value)
-            valid[value] = true if ok
-            ok
-          else false
+        def wire_map(node, map, casing)
+          written = map.to_h do |key, item|
+            [casing && !key.is_a?(Integer) ? Casing.convert(key, casing) : key, wire(node[:value], item, casing)]
           end
+          written.size == map.size ? written : raise(Model::Casing::KeyConflict)
         end
 
         # Request body schema: one unembedded Body parameter is the whole body; embedded parameters,
@@ -515,7 +529,7 @@ module Adornment
           required = []
           body.each do |param|
             if param.fields
-              schema = param.json_schema
+              schema = fields_schema(param)
               param.fields.each { |field| properties[field.wire] = schema.fetch("properties").fetch(field.name) }
               required.concat(schema.fetch("required", []).map { |name| param.fields.find { |f| f.name == name }.wire })
             else
@@ -539,18 +553,41 @@ module Adornment
           param.nilable ? { "anyOf" => [ref, { "type" => "null" }] } : ref
         end
 
-        def responses(handler, secured)
+        def responses(handler)
           out = handler.output.responses.to_h { |status, body| [status, success(handler, status, body)] }
-          error_classes(handler, secured).each do |status, entries|
+          out.merge!(errors(handler)) { |_, declared, error| either(declared, error) }
+          out.sort.to_h { |status, response| [status.to_s, response] }
+        end
+
+        # @return [Hash{Integer => Hash}] the error responses, by status
+        def errors(handler)
+          declared = handler.errors.each_value.to_h { |spec| [spec.klass, spec.header_spec.headers] }
+          implicit_errors(handler).merge(declared).group_by { |klass, _| klass.status }.to_h do |status, entries|
             refs = entries.map { |klass, _| @renderer.openapi_ref(klass, @components) }.uniq
             validation = entries.any? { |klass, _| klass <= RequestValidationError }
             response = { "description" => validation ? "Validation Error" : reason(status),
                          "content" => { @renderer.content_type => { "schema" => @renderer.openapi_body(refs) } } }
             headers = error_headers(entries)
             response["headers"] = headers unless headers.empty?
-            out[status] = response
+            [status, response]
           end
-          out.sort.to_h { |status, response| [status.to_s, response] }
+        end
+
+        # The response of a status that has both an `Output` and errors: either body, by media type,
+        # and only the headers of both are certain to be there.
+        def either(declared, error)
+          content = declared.fetch("content", {}).merge(error["content"]) do |_, one, other|
+            { "schema" => OpenAPI.any_of([one["schema"], other["schema"]]) }
+          end
+          response = { "description" => declared["description"], "content" => content }
+          headers = [declared, error].map { |each| each.fetch("headers", {}) }
+          names = headers.flat_map(&:keys).uniq.sort
+          return response if names.empty?
+
+          response.merge("headers" => names.to_h do |name|
+            found = headers.filter_map { |each| each[name] }
+            [name, found.first.merge("required" => found.size == 2 && found.all? { |each| each["required"] })]
+          end)
         end
 
         def success(handler, status, body)
@@ -565,7 +602,7 @@ module Adornment
         end
 
         def schema_ref(handler, status, adapter, suffix = "")
-          @components.ref(adapter, near: handler.endpoint, fallback: camel("#{handler.operation_id}_#{status}#{suffix}"))
+          @components.ref(adapter, near: handler.endpoint, fallback: "#{camel("#{handler.operation_id}_#{status}")}#{suffix}")
         end
 
         def schema_content(handler, status, body) = { body.type => { "schema" => schema_ref(handler, status, body.adapter) } }
@@ -575,8 +612,8 @@ module Adornment
         end
 
         def one_of_content(handler, status, body)
-          refs = body.adapters.each_with_index.map { |adapter, i| schema_ref(handler, status, adapter, "_#{i + 1}") }
-          { body.type => { "schema" => { "oneOf" => refs } } }
+          refs = body.adapters.each_with_index.map { |adapter, i| schema_ref(handler, status, adapter, "_#{i + 1}") }.uniq
+          { body.type => { "schema" => OpenAPI.any_of(refs) } }
         end
 
         # A JSON:API document: `<Name>Document` or `<Name>CollectionDocument`, with its resources.
@@ -588,22 +625,22 @@ module Adornment
 
         def one_of_documents_content(handler, status, body)
           documents = body.bodies.map { |each| json_api_content(handler, status, each)[JSONAPI::MEDIA_TYPE]["schema"] }
-          { JSONAPI::MEDIA_TYPE => { "schema" => { "oneOf" => documents } } }
+          { JSONAPI::MEDIA_TYPE => { "schema" => OpenAPI.any_of(documents) } }
         end
 
         def file_content(_handler, _status, body) = { body.type => { "schema" => { "type" => "string", "format" => "binary" } } }
 
-        # @return [Hash{Integer => Array(Class, Hash)}] status => [[error class, declared headers], ...]
-        def error_classes(handler, secured)
-          entries = Hash.new { |h, k| h[k] = [] }
-          # implicitly declared, like 422
-          entries[401] << [Security::NotAuthenticated, { "www-authenticate" => ["WWW-Authenticate", String] }] if secured
-          handler.errors.each_value { |spec| entries[spec.status] << [spec.klass, spec.header_spec.headers] }
-          entries[400] << [BadRequest, {}] if selects?(handler) # an include or fields that do not fit
+        # The errors the framework itself answers an operation with; they need no `Raises`.
+        # @return [Hash{Class => Hash}] error class => its headers, as {Outputs::HeaderSpec#headers}
+        def implicit_errors(handler)
+          errors = [InternalError]
+          errors << Security::NotAuthenticated if Security.requirements(handler.plan.roots).any? { |scheme, _| scheme.refuses? }
+          errors << BadRequest if selects?(handler) # an include or fields that do not fit
           # a selection reads the query string, which can fail to parse
-          entries[422] << [RequestValidationError, {}] unless handler.plan.params.empty? && !selects?(handler)
-          entries[500] << [InternalError, {}]
-          entries
+          errors << RequestValidationError unless handler.plan.params.empty? && !selects?(handler)
+          # Both are answered from the request's headers alone: a 415 also where no body is read.
+          errors.push(NotAcceptable, UnsupportedMediaType) if handler.negotiates?
+          errors.to_h { |klass| [klass, Runtime::BUILTIN_HEADER_SPECS.fetch(klass).headers] }
         end
 
         def error_headers(entries)

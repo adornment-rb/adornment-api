@@ -142,7 +142,7 @@ module HTTPErrorSpec
       it "reports a block-less from whose exception lacks a field's reader" do
         stub_const("Orders::Opaque", Class.new(StandardError))
         ItemNotFound.from(Orders::Opaque)
-        problems = registry_problems { app_for { { v: 1 } } }
+        problems = registry_problems { app_for(raises: [ItemNotFound]) { { v: 1 } } }
         expect(problems).to include(a_string_matching(/ItemNotFound \(.*http_error_spec\.rb:\d+\): from Orders::Opaque without a block reads #item_id/))
       ensure
         ItemNotFound.instance_variable_set(:@__api_from, nil)
@@ -165,10 +165,37 @@ module HTTPErrorSpec
         stub_const("Orders::Twice", Class.new(StandardError))
         stub_const("A", Class.new(R::HTTPError) { status 409; from Orders::Twice })
         stub_const("B", Class.new(R::HTTPError) { status 409; from Orders::Twice })
-        problems = registry_problems { app_for { { v: 1 } } }
-        expect(problems).to include(a_string_matching(/\AOrders::Twice mapped 2 times: A \(.*_spec\.rb:\d+\), B \(.*_spec\.rb:\d+\)\z/))
+        twice = a_string_matching(/\AOrders::Twice mapped 2 times: A \(.*_spec\.rb:\d+\), B \(.*_spec\.rb:\d+\)\z/)
+        expect(registry_problems { app_for(raises: [A, B]) { { v: 1 } } }).to contain_exactly(twice)
+        expect(registry_problems { app_for(raises: [Orders::Twice]) { { v: 1 } } }).to contain_exactly(twice) # the exception, named
+      end
+
+      it "takes the mappings of the errors an app declares: another class's from is nothing to it" do
+        stub_const("Unrelated", Class.new(R::HTTPError) { status 402; from ZeroDivisionError })
+        errors = StringIO.new
+        response = get(app_for { 1 / 0 }, errors)
+        expect([response.status, body_of(response)["code"]]).to eq([500, "internal_server_error"])
+        expect(errors.string).to match(/\Aadornment-api: TestEndpoint#x: ZeroDivisionError: divided by 0 \(ZeroDivisionError is mapped by Unrelated \(.*_spec\.rb:\d+\), an error no operation of this app declares\)$/)
+        expect { get(app_for(strict: true) { 1 / 0 }) }.to raise_error(ZeroDivisionError)
+        expect(get(app_for(raises: [Unrelated]) { 1 / 0 }).status).to eq(402)
+        expect(app_for { 1 }.openapi.dig("paths", "/x", "get", "responses").keys).not_to include("402")
+      end
+
+      it "lets two apps in one process map one exception to different errors" do
+        stub_const("Orders::Twice", Class.new(StandardError))
+        stub_const("A", Class.new(R::HTTPError) { status 409; from Orders::Twice })
+        stub_const("B", Class.new(R::HTTPError) { status 410; from Orders::Twice })
+        statuses = [[A], [B], []].map { |raises| get(app_for(raises: raises) { raise Orders::Twice }).status }
+        expect(statuses).to eq([409, 410, 500])
+      end
+
+      it "takes a from on a built-in error, which every app answers with" do
+        stub_const("Orders::Gone", Class.new(StandardError))
+        R::NotFound.from(Orders::Gone)
+        response = get(app_for { raise Orders::Gone })
+        expect([response.status, body_of(response)]).to eq([404, { "code" => "not_found", "message" => "Not Found" }])
       ensure
-        [A, B].each { |klass| klass.instance_variable_set(:@__api_from, nil) }
+        R::NotFound.instance_variable_set(:@__api_from, nil)
       end
 
       it "answers a block that builds an invalid error with a 500 (strict mode raises)" do

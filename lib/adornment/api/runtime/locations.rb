@@ -147,7 +147,7 @@ module Adornment
           return @body unless @body.equal?(UNREAD)
 
           text = @env[Sources::BODY_KEY]
-          @body = text && !text.strip.empty? ? JSON.parse(text) : MISSING
+          @body = text && !text.strip.empty? && !Scan.long_number?(text) ? JSON.parse(text) : MISSING
         rescue JSON::ParserError
           @body = MISSING
         end

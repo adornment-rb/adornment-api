@@ -21,7 +21,7 @@ lib/adornment/api/
   version.rb, http.rb, errors.rb       constants, Headers, reason phrases, error classes, HTTPError (a model) and the built-in errors
   error_handlers.rb                    ExceptionHandler (annotation), ErrorHandlers (handler classes)
   types.rb                             Boolean, Optional, List, Any: adornment-model's types under adornment-api names
-  schema.rb, model.rb, dry.rb          the schema adapter protocol; ModelAdapter, Reader (outputs from application objects) and Caster (parameters through Model::TypeAdapter); the optional dry-rb adapters
+  schema.rb, model.rb, dry.rb          the schema adapter protocol; ModelAdapter and Caster (parameters through Model::TypeAdapter); the optional dry-rb adapters
   json_api.rb, json_api/               JSON:API documents: resources (JSONAPI::Resource), responses (Writer), requests (RequestAdapter), their OpenAPI components (Schema), media type rules, request selection, JSONAPI::Response
   annotations.rb                       method annotation types (Get ... Route, Operation, Output, Raises), OneOf, Redirect
   marker.rb                            shared construction, equality, and freezing for parameter markers
@@ -37,11 +37,12 @@ lib/adornment/api/
   openapi.rb                           build time: the OpenAPI document
   runtime/                             request time
     router.rb                          RouteTemplate (also used by the compiler), Router
-    sources.rb                         request sources: flat query/form parsing, JSON body, multipart (FlatParams), tempfile release
+    scan.rb                            Scan: what is refused in request text before it is parsed (NUL bytes, numbers too long to read)
+    sources.rb                         request sources: flat query/form parsing, JSON body, multipart (FlatParams), tempfile release (Tempfiles)
     context.rb                         per-request state
     params.rb                          compiled parameter readers, Plan (the two phases)
     nodes.rb                           compiled dependency nodes
-    outputs.rb                         response bodies, header checks, declared errors (ErrorSpec)
+    outputs.rb                         response bodies, the JSON writer, header checks, declared errors (ErrorSpec)
     locations.rb                       Location, PointerResolver (an error's source => wire location), ErrorContext
     errors.rb                          ErrorRegistry (from + ExceptionHandler), Renderers (:default, :json_api)
     handler.rb                         Handler (one operation), Reporter (strict vs logging, exception conversion, error rendering)
@@ -114,8 +115,8 @@ documented public API.
 
 ## Build
 
-`App.new` builds the `Runtime::ErrorRegistry` (every `from` declaration of the `HTTPError` classes
-that exist, and the `ExceptionHandler` methods of its `error_handlers:` classes, each built once),
+`App.new` builds the `Runtime::ErrorRegistry` (the `from` declarations of the `HTTPError` classes
+the app uses, and the `ExceptionHandler` methods of its `error_handlers:` classes, each built once),
 creates a `Runtime::Reporter` (strict mode, the registry, the error renderer), runs the
 `Compiler`, then compiles and checks the error classes the app uses (reserved field names,
 duplicate codes):
@@ -159,11 +160,13 @@ declared option; keeping them retained ~0.5 MB more in a 200-route app).
   settings (`status`, `headers`, `code`, `title`) live in one inheritable table; `from` records a
   mapping on the class. `ExceptionHandler` is a method annotation, checked when it attaches
   (`validate(site)`: types and arity), in classes that include `ErrorHandlers`.
-- **Build.** `ErrorRegistry.build` reads the `from` mappings of every live `HTTPError` subclass
-  (global) and the `ExceptionHandler` methods of the `App[error_handlers:]` classes (per app), one
+- **Build.** `ErrorRegistry.build` reads the `ExceptionHandler` methods of the
+  `App[error_handlers:]` classes; `close`, once the operations are compiled, adds the `from`
+  mappings of the error classes the app uses (built-in, declared, handlers' return types). One
   entry per exception class, each with its converter (a block, the exception's readers, or a bound
   handler method called through a frozen arity table). `Raises` of an exception class resolves
-  through it. The errors the app answers with (built-in, declared, what declared exceptions map
+  while the registry is open, among every `from` of the live `HTTPError` subclasses (`declared`),
+  and so declares the error that maps it. A class the app does not use maps nothing for it. The errors the app answers with (built-in, declared, what declared exceptions map
   to, handler return types) are compiled then; other error classes are not. The router's 404 and
   405 responses are rendered then too (a request copies the response Array and the headers).
 - **Request.** Only on the error path: an `HTTPError` is rendered; anything else is resolved by
@@ -183,8 +186,9 @@ declared option; keeping them retained ~0.5 MB more in a 200-route app).
 ```text
 App#call ─ docs pages (/openapi.json, /docs) ──── Router#match ─ Handler#call
                                                                   ├─ Context (only if needed)
-                                                                  ├─ Plan#call: phase 1 (dependencies' parameters)
-                                                                  │             nodes (dependencies, schemes: may answer 401)
+                                                                  ├─ Plan#call: credentials (every scheme: may answer 401)
+                                                                  │             phase 1 (dependencies' parameters)
+                                                                  │             nodes (dependencies)
                                                                   │             phase 2 (the action's parameters)
                                                                   │             injected values
                                                                   ├─ Invoker: endpoint.new.action(id: kwargs[:id], ...)
@@ -195,9 +199,11 @@ App#call ─ docs pages (/openapi.json, /docs) ──── Router#match ─ Han
   (one Hash lookup, no allocation). The rest walk a frozen segment trie, static children first,
   with backtracking. HEAD → GET is resolved when the router is built; the 405 `Allow` list only
   after a miss.
-- **Two phases.** The dependencies' parameters are validated first (all of them,
-  one 422), then the dependencies are built (a scheme's 401 wins over the action's 422), then the
-  action's own parameters. If phase 1 fails, phase 2 is still read so the 422 has every error.
+- **Credentials, then two phases.** Every security scheme the operation's dependency graph
+  reaches is asked for its credential before anything of the request is parsed (the list is
+  compiled with the plan; a scheme a dependency takes leaves its value in the request cache).
+  Then the dependencies' parameters are validated (all of them, one 422), then the dependencies
+  are built, then the action's own parameters. If phase 1 fails, phase 2 is still read so the 422 has every error.
   Dependencies are not validated one by one; see
   [security design decisions](security.md#design-decisions).
 - **Sources.** Query strings and URL-encoded forms are parsed flat with Rack's query parser,
@@ -205,7 +211,10 @@ App#call ─ docs pages (/openapi.json, /docs) ──── Router#match ─ Han
   `Sources::FlatParams`, a query-parser adapter that collects repeated plain part names (it answers
   both Rack 2's four-argument and Rack 3's three-argument `normalize_params`) and a tempfile factory
   that records every file in the env; `Handler#call` releases them when the response body closes
-  (`Rack::BodyProxy`), or at once when the request raises.
+  (`Rack::BodyProxy`), or at once when the request raises (`Sources::Tempfiles`). A source that
+  holds a NUL byte, and a JSON body with a number of more than `Limits::NUMBER_DIGITS` digits, is a
+  `Sources::Failure` before it is parsed (`Runtime::Scan`); a path or header value with one is
+  refused by its parameter (`PathParam`, `HeaderParam`).
 - **Readers.** Each `Param` subclass reads its raw value and validates it in `accept`: absent
   values (the frozen default, or a `missing` error), explicit null for `Optional`, scalars and
   lists (a `Caster`: adornment-model's `TypeAdapter` of the declared type), uploads, models
@@ -236,8 +245,8 @@ App#call ─ docs pages (/openapi.json, /docs) ──── Router#match ─ Han
 | dependency cache keys (`[class, scopes]` Arrays) | the compiled nodes | the app | interned at build, because the request cache compares identity |
 | `SecurityScopes` values per node | the compiled nodes | the app | built at build; frozen |
 | compiled handlers, readers, nodes, bodies, router, OpenAPI document | the app | the app | none: the app is frozen; build a new app to change anything |
-| component constant index (`OpenAPI::Components`) | one document generation | `App.new` | dropped after the document is built |
-| `Schema.adapters`, `from` mappings, `ExceptionHandler` methods | the process (explicit registries; mappings on their error classes) | the process | replaced copy-on-write by `register`/`from`; an app snapshots what exists when it is built (its own frozen `ErrorRegistry`) |
+| component constant index and names (`OpenAPI::Components`) | one document generation | `App.new` | dropped after the document is built |
+| `Schema.adapters`, `from` mappings, `ExceptionHandler` methods | the process (explicit registries; mappings on their error classes) | the process | replaced copy-on-write by `register`/`from`; an app snapshots what exists when it is built (its own frozen `ErrorRegistry`, with the mappings of the error classes it uses) |
 
 There is no other cache. Nothing is memoized across requests, and nothing at request time
 depends on mutable global state.
@@ -262,15 +271,15 @@ depends on mutable global state.
   inputs. Model bodies are validated by the model class itself (no `Schema::Result`), and model
   outputs are rendered by `ModelAdapter#render`. Outputs go through
   `serialize(value)` when the adapter has it: a returned instance is dumped without being
-  validated again; a Hash or an application object is read by `Reader` (the IR's fields, nested
-  ones included; only declared readers are called), validated, then dumped. An output adapter
-  compiles its model's reading into a frozen `Reader::Plan` when it is built (each field's keys
-  and nested plan looked up once); the JSON:API writer reads with `Reader.read`, and
-  `spec/api/reader_spec.rb` checks that both read every value alike. Third-party adapters
+  validated again; a Hash or an application object is read, validated and dumped by the model in
+  one pass (`validate_attributes_to_h`, or a casing's `validate_attributes_to_wire`; only declared
+  readers are called). The JSON:API writer takes the instance (`validate_attributes`). These
+  methods are generated when the app is built, so requests compile nothing. Third-party adapters
   keep the Hash-based `validate`/`dump` protocol. Model fields read from flat sources come from
   `model_fields`, not from JSON Schema (which remains the fallback for adapters without it).
   JSON Schemas come from `Adornment::Model::JSONSchema::Generator`, whose namer places nested
-  models in OpenAPI components.
+  models in OpenAPI components. Components are named last: a `$ref` holds a placeholder until every
+  use of a model is known, because whether it needs `<Name>Input` and `<Name>Output` depends on all of them.
 - **JSON:API at the HTTP edge.** A resource is a Model class with a `JSONAPI::Resource[type:]`
   declaration; its relationships are the fields whose type is a resource (read from the IR into a
   frozen `JSONAPI::Definition`, once per class). adornment-api applies the 1.0 media type rules

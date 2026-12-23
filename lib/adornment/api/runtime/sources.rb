@@ -85,9 +85,49 @@ module Adornment
           end
         end
 
+        # The tempfiles of a request's multipart body, from the parser to the end of the response.
+        module Tempfiles
+          class << self
+            # Closes and unlinks the request's multipart tempfiles: after the response body is closed,
+            # or at once when the request failed.
+            # @return [Array] the response, its body wrapped when there are files to clean up
+            def release(env, response)
+              files = env[TEMPFILES_KEY]
+              return response if files.nil? || files.empty?
+
+              [response[0], response[1], ::Rack::BodyProxy.new(response[2]) { cleanup(env) }]
+            end
+
+            def cleanup(env)
+              files = env.delete(TEMPFILES_KEY) or return
+              files.each do |file|
+                file.close!
+              rescue StandardError
+                nil
+              end
+            end
+          end
+        end
+
         class << self
           def failure(type, message, ctx = nil)
             Failure.new(issue: Schema::Issue.new(type: type, path: NONE, message: message, input: nil, ctx: ctx))
+          end
+
+          # Text a server hands over as bytes (a path segment, a header value), as the UTF-8 text it
+          # is. Bytes that are not UTF-8 stay as they are: a String parameter refuses them.
+          # @param value [String, nil]
+          # @return [String, nil] `value` itself when it is UTF-8 already
+          def text(value)
+            value.nil? || value.encoding == Encoding::UTF_8 ? value : value.dup.force_encoding(Encoding::UTF_8)
+          end
+
+          # @return [Hash{String => String}, Failure] the request's cookies
+          def cookies(request)
+            raw = request.env["HTTP_COOKIE"]
+            return failure("cookie_invalid", "Malformed Cookie header: it holds a NUL byte") if raw && Scan.nul?(raw)
+
+            request.cookies
           end
 
           # The query string, flat, with repeated keys kept. Memoized in the env.
@@ -99,7 +139,10 @@ module Adornment
           # The query string as Rack nests it (`q[name][like]=a`), for the object fields of a model.
           # @return [Hash{String => Object}, Failure]
           def nested_query(env)
-            ::Rack::Utils.default_query_parser.parse_nested_query(env[::Rack::QUERY_STRING].to_s, "&")
+            text = env[::Rack::QUERY_STRING].to_s
+            return failure("query_invalid", "Malformed query string: it holds a NUL byte") if Scan.nul?(text)
+
+            ::Rack::Utils.default_query_parser.parse_nested_query(text, "&")
           rescue *QUERY_ERRORS, ArgumentError => e
             failure("query_invalid", "Malformed query string: #{e.message}")
           end
@@ -124,6 +167,8 @@ module Adornment
 
             media = request.media_type
             return failure("media_type", "Expected application/json, got #{media.inspect}") unless media&.match?(JSON_MEDIA)
+
+            return failure("json_invalid", "JSON decode error", { error: Scan::TOO_LONG }) if Scan.long_number?(text)
 
             JSON.parse(text)
           rescue JSON::ParserError => e
@@ -154,30 +199,23 @@ module Adornment
             input = env[::Rack::RACK_INPUT]
             input.rewind if input.respond_to?(:rewind)
             length = env["CONTENT_LENGTH"]&.to_i
-            info = ::Rack::Multipart::Parser.parse(input, length, env["CONTENT_TYPE"], factory,
-                                                   ::Rack::Multipart::Parser::BUFSIZE, FlatParams)
-            info.params || EMPTY
+            info = parse_multipart(input, length, env["CONTENT_TYPE"], factory) or
+              return failure("form_invalid", "Malformed multipart body: a part could not be read")
+            params = info.params or return EMPTY
+            field = params.find { |name, value| name.include?("\0") || Scan.nul_part?(value) }
+            field ? failure("form_invalid", "Malformed multipart body: field #{field.first.inspect} holds a NUL byte") : params
           rescue *QUERY_ERRORS, *MULTIPART_ERRORS, EOFError => e
             failure("form_invalid", "Malformed multipart body: #{e.message}")
           end
 
-          # Closes and unlinks the request's multipart tempfiles: after the response body is closed,
-          # or at once when the request failed.
-          # @return [Array] the response, its body wrapped when there are files to clean up
-          def release(env, response)
-            files = env[TEMPFILES_KEY]
-            return response if files.nil? || files.empty?
-
-            [response[0], response[1], ::Rack::BodyProxy.new(response[2]) { cleanup(env) }]
-          end
-
-          def cleanup(env)
-            files = env.delete(TEMPFILES_KEY) or return
-            files.each do |file|
-              file.close!
-            rescue StandardError
-              nil
-            end
+          # Rack's parser answers a body it does not expect with its own errors, which {multipart}
+          # reports, and fails on some with an error of Ruby's (a part with no name: NoMethodError
+          # in Rack 3.2). Those are the body's fault too.
+          # @return [Rack::Multipart::Parser::MultipartInfo, nil] nil when the parser broke
+          def parse_multipart(input, length, content_type, factory)
+            ::Rack::Multipart::Parser.parse(input, length, content_type, factory, ::Rack::Multipart::Parser::BUFSIZE, FlatParams)
+          rescue NoMethodError, TypeError, ::Encoding::CompatibilityError
+            nil
           end
 
           # @return [String] the env key of a header name (`X-Trace-Id` => `HTTP_X_TRACE_ID`)
@@ -188,6 +226,8 @@ module Adornment
           private
 
           def flat(text, type, label)
+            return failure(type, "#{label}: it holds a NUL byte") if Scan.nul?(text)
+
             ::Rack::Utils.default_query_parser.parse_query(text, "&")
           rescue *QUERY_ERRORS, ArgumentError => e
             failure(type, "#{label}: #{e.message}")

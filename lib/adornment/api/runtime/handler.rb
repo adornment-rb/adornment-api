@@ -7,6 +7,11 @@ module Adornment
       # (tests) raises; otherwise they are logged to `rack.errors` and answered with a 500 where
       # the response cannot be trusted.
       class Reporter
+        # What an action, a dependency or a handler may raise that is answered and logged, not left
+        # to the server: also `NotImplementedError`, `LoadError` and a stack overflow, which are
+        # not StandardErrors. Signals, `SystemExit` and `NoMemoryError` pass.
+        UNHANDLED = [StandardError, ScriptError, SystemStackError].freeze
+
         # @return [Boolean]
         attr_reader :strict
         # @return [ErrorRegistry]
@@ -33,13 +38,13 @@ module Adornment
         end
 
         def report(env, error, label)
-          log(env, "adornment-api: #{label}: #{error.class}: #{error.message}")
+          log(env, "adornment-api: #{label}: #{said(error)}")
         end
 
         def unhandled(env, error, label)
           raise error if @strict
 
-          log(env, "adornment-api: #{label}: #{error.class}: #{error.message}#{trace(error)}")
+          log(env, "adornment-api: #{label}: #{said(error)}#{@registry.unused(error.class)}#{trace(error)}")
         end
 
         # The HTTPError answering an exception that is not one: its registry entry's result, with
@@ -57,18 +62,18 @@ module Adornment
           result = entry.converter.call(error, env)
           unless entry.errors.any? { |type| result.is_a?(type) }
             violation(env, UndeclaredError, "#{entry.location} returned #{result.class}, declared #{entry.errors.map(&:inspect).join(', ')}; " \
-                                            "#{label} raised #{error.class}: #{error.message}#{trace(error)}")
+                                            "#{label} raised #{said(error)}#{trace(error)}")
             return InternalError.new
           end
           result.__api_origin = error
           if result.status.to_i >= 500 # a server error, logged with where it started
-            log(env, "adornment-api: #{label}: #{error.class}: #{error.message} answered with #{result.class} (#{result.status})#{trace(error)}")
+            log(env, "adornment-api: #{label}: #{said(error)} answered with #{result.class} (#{result.status})#{trace(error)}")
           end
           result
-        rescue StandardError => e
+        rescue *UNHANDLED => e
           raise if @strict
 
-          log(env, "adornment-api: #{label}: #{entry.location} failed on #{error.class}: #{e.class}: #{e.message}#{trace(error)}")
+          log(env, "adornment-api: #{label}: #{entry.location} failed on #{error.class}: #{said(e)}#{trace(error)}")
           InternalError.new
         end
 
@@ -91,7 +96,7 @@ module Adornment
           end
 
           @renderer.render(error, headers, (ErrorContext.new(env, resolver) if @renderer.needs_context?(error)))
-        rescue StandardError => e
+        rescue *UNHANDLED => e
           report(env, e, "#{label} (#{error.class})")
           @renderer.fallback
         end
@@ -99,6 +104,13 @@ module Adornment
         private
 
         def trace(error) = "\n  #{Array(error.backtrace).first(5).join("\n  ")}"
+
+        # An exception as one line of the log. Its message may repeat what a client sent: a line
+        # break in it would start a line of the client's own, so control characters are written
+        # as their escapes (`\n`).
+        def said(error)
+          "#{error.class}: #{error.message.to_s.scrub.gsub(/[\p{Cc}\u2028\u2029]/) { |character| character.dump[1..-2] }}"
+        end
 
         def log(env, message)
           (env["rack.errors"] || $stderr).puts(message)
@@ -193,6 +205,10 @@ module Adornment
         # @return [Array<Integer>] every `Output` status
         def statuses = @output.statuses
 
+        # @return [Boolean] whether it answers 406 and 415 to JSON:API media types with parameters
+        # @api private
+        def negotiates? = @json_api
+
         # @return [Hash{Integer => Object}] the body of each `Output`, by status
         def outputs = @output.responses
 
@@ -206,9 +222,9 @@ module Adornment
           return dispatch(env, values) unless @reads_form
 
           begin
-            Sources.release(env, dispatch(env, values))
+            Sources::Tempfiles.release(env, dispatch(env, values))
           rescue Exception # rubocop:disable Lint/RescueException -- strict mode re-raises; files must not leak
-            Sources.cleanup(env)
+            Sources::Tempfiles.cleanup(env)
             raise
           end
         end
@@ -239,7 +255,7 @@ module Adornment
         rescue ResponseValidationError => e
           @reporter.report(env, e, @label)
           @reporter.renderer.fallback
-        rescue StandardError => e
+        rescue *Reporter::UNHANDLED => e
           respond(env, @reporter.convert(env, e, @label))
         end
 

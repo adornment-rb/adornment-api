@@ -156,14 +156,15 @@ module ArchitectureSpec
 
       it "snapshots from mappings when the app is built" do
         stub_const("LateError", Class.new(StandardError))
+        stub_const("LateHTTPError", Class.new(R::HTTPError) { status 503 })
         out = self.out
         klass = endpoint("LateEndpoint") do
           Get "/late"
           Output out
+          Raises LateHTTPError
           define_method(:late) { raise LateError }
         end
         before = build(klass)
-        stub_const("LateHTTPError", Class.new(R::HTTPError) { status 503 })
         LateHTTPError.from(LateError)
         after = build(klass)
         expect([request(before, :get, "/late", env: { "rack.errors" => StringIO.new }).status, request(after, :get, "/late").status])

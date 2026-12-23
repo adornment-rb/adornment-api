@@ -85,13 +85,22 @@ module Adornment
         form: keyed,
         header: lambda do |env, field|
           value = env.fetch(field.lookup, MISSING)
-          field.list && !value.equal?(MISSING) ? value.split(",").map(&:strip) : value
+          next value if value.equal?(MISSING)
+
+          value = Sources.text(value) # a server passes header values as bytes
+          next value unless field.list
+
+          # Bytes that are not text cannot be split: they stay one item, which its type refuses.
+          value.valid_encoding? ? value.split(",").map(&:strip) : [value]
         end,
         cookie: -> (data, field) { data.fetch(field.lookup, MISSING) },
         body: -> (data, field) { data.equal?(MISSING) ? MISSING : data.fetch(field.lookup, MISSING) }
       }.freeze
 
       class << self
+        # @return [ErrorDetail] for text with a NUL byte; the text is not repeated
+        def nul(loc) = ErrorDetail.new(type: "null_byte", loc: loc, msg: "Input should not hold a NUL byte")
+
         # @return [ErrorDetail] for an adapter's or caster's issue; `fields` maps a model's first
         #   path element to its wire name
         def detail(issue, prefix, fields = nil)
@@ -221,7 +230,10 @@ module Adornment
 
       # `Path[T]`: a raw template segment, by its index in the template.
       class PathParam < Param
-        def read(_ctx, values, out) = accept(values[index], out)
+        def read(_ctx, values, out)
+          value = values[index]
+          value.include?("\0") ? [Runtime.nul(loc)] : accept(value, out)
+        end
       end
 
       # A value under one key of a source: query, header, cookie, form and upload parameters, and
@@ -236,6 +248,15 @@ module Adornment
         end
       end
 
+      # `Header[T]`: a header's value. Text with a NUL byte is refused (the other keyed sources
+      # refuse it when they are parsed: {Sources.nul?}).
+      class HeaderParam < KeyedParam
+        def read(ctx, _values, out)
+          env = ctx.source(:header)
+          env[lookup]&.include?("\0") ? [Runtime.nul(loc)] : accept(pick.call(env, self), out)
+        end
+      end
+
       # A model whose fields are read one by one from a source (`Query[FiltersIn]`). The adapter
       # gets the declared fields (lists with every value, scalars with the last) and, for query,
       # form and cookie models, every other name of the source that no other parameter reads, so
@@ -244,6 +265,8 @@ module Adornment
         def read(ctx, _values, out)
           data = ctx.source(source)
           return nil if data.instance_of?(Sources::Failure)
+
+          return [Runtime.nul(loc)] if source == :header && fields.any? { |field| data[field.lookup]&.include?("\0") }
 
           nested = ctx.source(:nested_query) if fields.any?(&:nested)
           return [Runtime.detail(nested.issue, loc)] if nested.instance_of?(Sources::Failure)
@@ -278,9 +301,11 @@ module Adornment
         end
       end
 
-      # The parameters an operation reads, in two phases: first every
-      # dependency's parameters, so dependencies can be built (and answer 401) before the action's
-      # own parameters, path ones included, are validated.
+      # What an operation reads from a request, in this order: the credential of every security
+      # scheme it needs, so a request without one is a 401 whatever else is wrong with it and
+      # nothing of it has been parsed or built; then every dependency's parameters, so the
+      # dependencies can be built before the action's own parameters, path ones included, are
+      # validated.
       class Plan
         # One phase: its parameters, the sources it reads first (their issues are reported there),
         # and whether it checks that an embedded body is an object.
@@ -308,6 +333,8 @@ module Adornment
           @dependencies = dependencies.freeze
           @roots = roots.freeze
           @multipart = multipart
+          @credentials = credentials(roots, true).freeze
+          @built = roots.grep_v(SchemeNode).freeze
           early, late = params.partition(&:frame)
           @early = phase(early, NONE)
           @late = phase(late, early.map(&:source).uniq)
@@ -328,9 +355,13 @@ module Adornment
         # own Ruby defaults never apply.
         # @return [Array<ErrorDetail>] validation errors (empty when the action can run)
         def call(ctx, values, kwargs)
+          @credentials.each do |node, name|
+            value = node.resolve(ctx)
+            kwargs[name] = value if name
+          end
           details = @early.empty? ? NO_DETAILS : read(@early, ctx, values, nil)
           if details.empty?
-            @roots.each do |node|
+            @built.each do |node|
               value = node.resolve(ctx)
               kwargs[node.name] = value if node.name
             end
@@ -343,6 +374,16 @@ module Adornment
         end
 
         private
+
+        # The security schemes the roots reach, in the order they are asked for their credential,
+        # each with the action's keyword for it (nil for one a dependency takes: it is kept in the
+        # request cache for that dependency). A stub is no scheme, and builds nothing below it.
+        # @return [Array<Array(SchemeNode, Symbol or nil)>]
+        def credentials(nodes, top)
+          nodes.flat_map do |node|
+            node.instance_of?(SchemeNode) ? [[node, (node.name if top)].freeze] : credentials(node.children, false)
+          end
+        end
 
         def phase(params, read_before)
           sources = params.map(&:source).uniq - [:path]

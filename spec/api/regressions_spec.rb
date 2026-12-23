@@ -116,6 +116,30 @@ module RegressionsSpec
     Params credentials: Security[BASIC]
     def basic(credentials:) = { v: credentials.username }
   end
+
+  class Measure
+    include Adornment::Model[extra: :forbid]
+
+    Field Integer
+    attr_reader :n
+
+    Field Float, default: 1.0
+    attr_reader :f
+  end
+
+  class MeasuresEndpoint
+    include Adornment::API::Endpoint
+
+    Post "/measure"
+    Output Out
+    Params measure: Body[Measure]
+    def measure(measure:) = { v: measure.n }
+
+    Post "/list"
+    Output Out
+    Params list: Body[List[Float]]
+    def list(list:) = { v: list }
+  end
 end
 
 RSpec.describe "Request and document edge cases" do
@@ -133,6 +157,29 @@ RSpec.describe "Request and document edge cases" do
       end
     end
     expect(app.openapi.dig("paths", "/selected", "get", "responses")).to include("400", "422")
+  end
+
+  it "answers an include or fields that is not UTF-8 text with the 400 of an unknown relationship or member" do
+    [app, json_api_app].each do |selected|
+      { "include=%ff" => "include must be UTF-8 text", "include=friends,bos%ffs" => "include must be UTF-8 text",
+        "fields[people]=%ff" => "fields[people] must be UTF-8 text", "fields[%ff]=name" => "fields: a resource type must be UTF-8 text" }.each do |query, message|
+        response = malformed_query(selected, "/selected", query)
+        body = body_of(response)
+        expect([response.status, body["message"] || body.dig("errors", 0, "detail")]).to eq([400, message]), query
+      end
+      expect(malformed_query(selected, "/selected", "other%ff=1&fields[people]=name").status).to eq(200) # not a selection's name
+    end
+  end
+
+  it "answers a validation error with 422 under every renderer, also for a number JSON cannot repeat" do
+    post = -> (renderer, path, body) { request(build(RegressionsSpec::MeasuresEndpoint, error_renderer: renderer), :post, path, json: body) }
+    { ["/measure", '{"n": 1, "f": 1e400}'] => "Infinity", ["/measure", '{"n": {"a": -1e400}}'] => nil, # an object is not repeated
+      ["/list", "[1e400]"] => "Infinity" }.each do |(path, body), input|
+      plain = post.call(:default, path, body)
+      expect([plain.status, body_of(plain)["detail"].size]).to eq([422, 1]), body
+      typed = post.call(:json_api, path, body)
+      expect([typed.status, body_of(typed).dig("errors", 0, "meta", "input")]).to eq([422, input]), body
+    end
   end
 
   it "gives a whole-query-string failure no JSON:API source parameter" do
@@ -213,6 +260,7 @@ RSpec.describe "Request and document edge cases" do
     raising = endpoint do
       Get "/reloaded"
       Output nil, status: 204
+      Raises ArgumentError # found among every `from` there is: the replaced class's is not one of them
       def show = raise(ArgumentError)
     end
     response = request(build(raising), :get, "/reloaded")

@@ -15,7 +15,8 @@ module SecuritySchemesSpec
         -> { S::APIKeyHeader.new(name: "X-Key") } => [
           [{ "HTTP_X_KEY" => "k1" }, "k1"],
           [{}, [:error, "APIKey"]],
-          [{ "HTTP_X_KEY" => "" }, [:error, "APIKey"]]
+          [{ "HTTP_X_KEY" => "" }, [:error, "APIKey"]],
+          [{ "HTTP_X_KEY" => "  " }, [:error, "APIKey"]] # spaces are no key
         ],
         -> { S::APIKeyHeader.new(name: "X-Key", auto_error: false) } => [[{}, nil], [{ "HTTP_X_KEY" => "k" }, "k"]],
         -> { S::APIKeyQuery.new(name: "key") } => [
@@ -38,7 +39,10 @@ module SecuritySchemesSpec
           [-> (t) { t.auth("Bearer abc") }, [:error, 'Basic realm="shop"']], # wrong scheme
           [-> (t) { t.auth(t.basic("no-colon")) }, [:error, 'Basic realm="shop"']],
           [-> (t) { t.auth("Basic abc") }, [:error, 'Basic realm="shop"']], # bad padding
-          [-> (t) { t.auth("Basic #{["\xC3\xA9:x".b].pack('m0')}") }, [:error, 'Basic realm="shop"']] # not ASCII
+          [-> (t) { t.auth("Basic #{["\xC3\xA9:p\xC3\xA4ss".b].pack('m0')}") }, S::HTTPBasicCredentials.new(username: "\u00E9", password: "p\u00E4ss")],
+          [-> (t) { t.auth("Basic #{["\xFF:x".b].pack('m0')}") }, [:error, 'Basic realm="shop"']], # not UTF-8
+          [-> (t) { t.auth("Basic dTpw!!@@") }, [:error, 'Basic realm="shop"']], # not Base64: nothing is skipped to read "u:p"
+          [-> (t) { t.auth("Basic dT pw") }, [:error, 'Basic realm="shop"']]
         ],
         -> { S::HTTPBasic.new(auto_error: false) } => [
           [{}, nil],
@@ -66,7 +70,8 @@ module SecuritySchemesSpec
         -> { S::HTTPBase.new(scheme: "x-token") } => [[{}, [:error, "X-Token"]]], # Python's str.title()
         -> { S::OAuth2PasswordBearer.new(token_url: "/token") } => [
           [-> (t) { t.auth("Bearer t1") }, "t1"],
-          [-> (t) { t.auth("Bearer") }, ""],
+          [-> (t) { t.auth("Bearer") }, [:error, "Bearer"]], # no token
+          [-> (t) { t.auth("Bearer   ") }, [:error, "Bearer"]],
           [-> (t) { t.auth("Basic x") }, [:error, "Bearer"]],
           [{}, [:error, "Bearer"]]
         ],
@@ -97,6 +102,26 @@ module SecuritySchemesSpec
         end
       end
 
+      it "refuses a challenge that is not one line, when the scheme is made and when an action raises one" do
+        expect { S::HTTPBasic.new(realm: "shop\r\nSet-Cookie: a=1") }
+          .to raise_error(ArgumentError, "HTTPBasic.new: the WWW-Authenticate challenge must not hold a line break or a NUL, " \
+                                         'got "Basic realm=\"shop\r\nSet-Cookie: a=1\""')
+        expect { S::HTTPBase.new(scheme: "x\ny") }.to raise_error(ArgumentError, /HTTPBase.new: the WWW-Authenticate challenge must not hold a line break/)
+        app = build(endpoint do
+          Get "/me"
+          Output nil, status: 204
+          Raises S::NotAuthenticated
+          Params realm: Query[String]
+          define_method(:me) { |realm:| raise S::NotAuthenticated, "Bearer realm=\"#{realm}\"" }
+        end)
+        errors = StringIO.new
+        forged = request(app, :get, "/me", env: { "QUERY_STRING" => "realm=a%22%0D%0ASet-Cookie:%20admin=1", "rack.errors" => errors })
+        expect([forged.status, forged.headers.to_h.keys.map(&:downcase) - %w[content-type content-length]]).to eq([500, []])
+        expect(errors.string).to include("header www-authenticate must not hold a line break or a NUL")
+        plain = request(app, :get, "/me", env: { "QUERY_STRING" => "realm=shop" })
+        expect([plain.status, plain.headers["www-authenticate"]]).to eq([401, 'Bearer realm="shop"'])
+      end
+
       it "answers 401 with the challenge, without Raises, even in strict mode" do
         oauth2 = S::OAuth2PasswordBearer.new(token_url: "/token")
         basic = S::HTTPBasic.new(realm: "shop")
@@ -125,7 +150,8 @@ module SecuritySchemesSpec
       it "checks constructor arguments, freezes instances and hides secrets in inspect" do
         expect { S::APIKeyHeader.new(name: "") }.to raise_error(ArgumentError, 'APIKeyHeader.new name: must be a non-empty String, got ""')
         expect { S::APIKeyQuery.new(name: "k", auto_error: "yes") }.to raise_error(ArgumentError, /APIKeyQuery.new auto_error: must be true or false/)
-        expect { S::HTTPBearer.new(scheme_name: :jwt) }.to raise_error(ArgumentError, /scheme_name: must be a String or nil/)
+        expect { S::HTTPBearer.new(scheme_name: :jwt) }.to raise_error(ArgumentError, /scheme_name: must be a non-empty String or nil/)
+        expect { S::HTTPBearer.new(scheme_name: "") }.to raise_error(ArgumentError, /scheme_name: must be a non-empty String or nil, got ""/)
         expect { S::OAuth2PasswordBearer.new(token_url: "/t", scopes: ["me"]) }.to raise_error(ArgumentError, /scopes: must be a Hash of scope name/)
         expect { S::OAuth2.new(flows: { hybrid: {} }) }.to raise_error(ArgumentError, /flows: must be a Hash of OAuth2 flows/)
         expect { S::OAuth2.new(flows: { password: {} }) }.to raise_error(ArgumentError, /OAuth2.new flows: password: token_url: must be a non-empty String/)

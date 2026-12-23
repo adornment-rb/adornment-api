@@ -39,7 +39,7 @@ module Adornment
           when :query then Sources.query(@env)
           when :nested_query then Sources.nested_query(@env)
           when :header then @env
-          when :cookie then request.cookies
+          when :cookie then Sources.cookies(request)
           when :body then @body.equal?(UNREAD) ? (@body = Sources.body(request)) : @body
           else @form.equal?(UNREAD) ? (@form = Sources.form(request)) : @form
           end

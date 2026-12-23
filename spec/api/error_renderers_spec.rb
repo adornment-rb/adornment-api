@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json_schemer"
+
 # Error renderers (:default, :json_api) and where an error's source points (PointerResolver).
 module ErrorRenderersSpec
   include Adornment::API::Parameters
@@ -45,13 +47,13 @@ module ErrorRenderersSpec
 
     # POST /orders/{id} with a body, a query model and a header; the action raises an
     # OrderConflict at `source` (nil: it succeeds).
-    def orders_app(source: nil, renderer: :json_api, embed: false, &raise_with)
+    def orders_app(source: nil, renderer: :json_api, embed: false, raises: OrderConflict, &raise_with)
       out = self.out
       raiser = raise_with || -> { source ? raise(OrderConflict.new(max: 10).at(*source)) : true }
       klass = endpoint do
         Post "/orders/{id}"
         Output out
-        Raises OrderConflict
+        Raises raises
         if embed
           Params id: Path[Integer], order: Body[OrderIn], note: Body[String], filters: Query[FilterQuery],
                  tenant: Header[String, alias: "X-Tenant"]
@@ -119,13 +121,75 @@ module ErrorRenderersSpec
           { "status" => "422", "code" => "validation_failed", "title" => "Unprocessable Content", "source" => { "pointer" => "/quantity" },
             "meta" => { "type" => "greater_than_equal", "input" => 0, "ctx" => { "ge" => 1 } } },
           { "status" => "422", "code" => "validation_failed", "title" => "Unprocessable Content", # the city is missing: no value to point at
-            "meta" => { "type" => "missing", "input" => {} } },
+            "meta" => { "type" => "missing" } },
           { "status" => "422", "code" => "validation_failed", "title" => "Unprocessable Content", "source" => { "parameter" => "status" },
             "meta" => { "type" => "literal_error", "input" => "pending", "ctx" => { "expected" => "'open' or 'closed'" } } },
           { "status" => "422", "code" => "validation_failed", "title" => "Unprocessable Content", "source" => { "header" => "X-Tenant" },
             "meta" => { "type" => "missing" } }
         )
         expect(errors_of(response).find { |o| o.dig("source", "pointer") == "/quantity" }["detail"]).to eq("Input should be greater than or equal to 1")
+      end
+
+      describe "meta.input" do
+        let(:app) do
+          stub_const("Login", Models.build(n: Integer, password: Models.opt(String), note: Models.opt(String)))
+          out = self.out
+          build(endpoint do
+            Post "/login"
+            Output out
+            Params login: Body[Login]
+            define_method(:login) { |login:| { v: 1 } }
+
+            Post "/form"
+            Output out
+            Params name: Form[String, max_length: 3], count: Form[Integer, default: 1], file: Upload[default: nil]
+            define_method(:form) { |name:, count:, file:| { v: 1 } }
+          end, error_renderer: :json_api)
+        end
+
+        def metas(response) = errors_of(response).map { |object| object["meta"] }
+
+        it "repeats nothing of a missing field: its input is the object it is missing from" do
+          response = request(app, :post, "/login", json: { password: "hunter2" })
+          expect([response.status, metas(response)]).to eq([422, [{ "type" => "missing" }]])
+          expect(response.body).not_to include("hunter2")
+        end
+
+        it "repeats a scalar, and neither an object nor a list" do
+          sent = [1.5, true, 7, -(2**63), 2**64, { "password" => "hunter2" }, ["hunter2"]]
+          repeated = sent.map { |input| errors_of(request(app, :post, "/login", json: { n: 1, note: input })).first["meta"] }
+          expect(repeated.map { |meta| meta["type"] }.uniq).to eq(["string_type"])
+          expect(repeated.map { |meta| meta["input"] }).to eq([1.5, true, 7, -(2**63), nil, nil, nil])
+          expect(metas(request(app, :post, "/login", json: { n: "x" }))).to eq([{ "type" => "int_parsing", "input" => "x" }])
+        end
+
+        it "cuts a long String" do
+          response = request(app, :post, "/login", json: { n: "x" * 100_000 })
+          expect(metas(response)).to eq([{ "type" => "int_parsing", "input" => "#{'x' * 200}..." }])
+          expect(response.body.size).to be < 600
+        end
+
+        it "names a file as a file, without the part's headers or its object" do
+          response = request(app, :post, "/form", env: multipart([["name", ["secret.txt", "content"]], ["count", ["b.txt", "7"]]]))
+          expect([response.status, metas(response).map { |meta| meta["input"] }]).to eq([422, ["<file>", "<file>"]])
+          expect(response.body).not_to match(/tempfile|Content-Disposition|secret\.txt/i)
+        end
+
+        it "documents what it answers" do
+          schema = app.openapi.dig("components", "schemas").values.filter_map { |s| s.dig("properties", "meta", "properties", "input") }.uniq
+          expect(schema).to eq([{ "type" => %w[string number boolean] }])
+          document = JSONSchemer.openapi(app.openapi)
+          expect(document.validate.to_a).to be_empty
+          answers = [request(app, :post, "/login", json: { n: "x", note: 1.5, password: true }),
+                     request(app, :post, "/login", json: { n: { "a" => 1 } }),
+                     request(app, :post, "/form", env: multipart([["name", ["a.txt", "a"]]]))]
+          validation = app.openapi.dig("paths", "/login", "post", "responses", "422", "content", "application/vnd.api+json", "schema")
+          answers.each do |response|
+            expect(response.status).to eq(422)
+            expect(document.ref("#/paths/~1login/post/responses/422/content/application~1vnd.api%2Bjson/schema").validate(body_of(response)).to_a).to be_empty
+          end
+          expect(validation).not_to be_nil
+        end
       end
 
       it "answers malformed JSON with 422 json_invalid" do
@@ -139,7 +203,7 @@ module ErrorRenderersSpec
           status 422
           from(Orders::TooMany) { |_e| { source: %i[order quantity], detail: "at most 10" } }
         end)
-        app = orders_app { raise Orders::TooMany }
+        app = orders_app(raises: TooMany) { raise Orders::TooMany }
         object = errors_of(post(app)).first
         expect(object.slice("code", "detail", "source")).to eq("code" => "too_many", "detail" => "at most 10", "source" => { "pointer" => "/quantity" })
       end

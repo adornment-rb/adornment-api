@@ -24,24 +24,29 @@ reference, not a complete authentication system.
   and `Raises` above `def initialize`. `Raises` declares the constructor's errors for every
   operation that builds it, directly or through other dependencies.
 - **Schemes' own 401s are implicitly declared**, like 422s, with the body
-  `{"detail": "Not authenticated"}`.
+  `{"detail": "Not authenticated"}`, for schemes that may refuse a request (`auto_error: true`, and Basic).
 - **Swagger UI's OAuth2 redirect page** is served at `/docs/oauth2-redirect`, configurable with
   `App[swagger_ui_oauth2_redirect_url:]`, and reserved like `/docs`.
 
 ## Design decisions
 
-1. **A dependency's own 422 comes before a later dependency's 401.** All dependency parameters
-   are validated first (one 422 with every error), then the dependencies are built, so an invalid
-   parameter is reported even when a later scheme would refuse the request. This keeps one
-   validation pass.
+1. **A scheme's 401 comes before every 422; a dependency's own 422 comes before an error a
+   later dependency raises.** Every scheme the operation needs is asked for its credential before
+   anything of the request is parsed, so a request without credentials learns nothing about the
+   operation's parameters and costs no parsing. Then all dependency parameters are validated (one
+   422 with every error), then the dependencies are built, so an invalid parameter is reported
+   even when a later dependency's constructor would refuse the request. This keeps one validation
+   pass.
 2. **Cache key.** A dependency is built once per request, except classes that take
    `SecurityScopes`, themselves or through a dependency they build: those are built once per
    scope set, because their value depends on the scopes. The rule is transitive rather than
    "directly only": otherwise a class whose own dependency takes `SecurityScopes` would be cached
    once and hand every path the first path's scopes (`spec/api/security/parameters_spec.rb`). The
    OpenAPI traversal collects the scopes of every scheme on the way to an operation.
-3. **A 401 response is documented** on operations that use a scheme (`NotAuthenticated`
-   `{detail: string}` plus `WWW-Authenticate`): everything the app may answer is in the document.
+3. **A 401 response is documented** on operations with a scheme that may refuse a request
+   (`NotAuthenticated` `{detail: string}` plus `WWW-Authenticate`): everything the app may answer is in the
+   document. Schemes that must be sent are one `security` requirement; each with `auto_error: false` is an
+   alternative that adds to it, and so is sending none, unless the operation declares a 401 of its own.
 4. **One scheme name with two definitions is a build error**, not a silent choice of one.
 5. **Scheme objects are built by Ruby at declaration time.** Examples keep them in constants
    so several endpoints can reuse one configured scheme. `Params` receives the resulting
@@ -68,5 +73,5 @@ Every scheme answers 401 with a `WWW-Authenticate` challenge:
 | `HTTPDigest` | `Digest` |
 | `HTTPBase(scheme:)` | the scheme, title-cased |
 
-Malformed Basic credentials (bad base64, not ASCII, no `:`) are a 401 even with
+Malformed Basic credentials (what is not Base64, bytes that are not UTF-8, no `:`) are a 401 even with
 `auto_error: false`.

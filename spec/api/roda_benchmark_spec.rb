@@ -60,7 +60,7 @@ RSpec.describe "the Roda benchmark app" do
     "not a bearer" => ["GET", "/me", { "HTTP_AUTHORIZATION" => "Basic x" }],
     "lowercase bearer" => ["GET", "/me", { "HTTP_AUTHORIZATION" => "bearer   good " }],
     "unknown token (500)" => ["GET", "/me", { "HTTP_AUTHORIZATION" => "Bearer nope" }],
-    "empty token (500)" => ["GET", "/me", { "HTTP_AUTHORIZATION" => "Bearer " }],
+    "empty token" => ["GET", "/me", { "HTTP_AUTHORIZATION" => "Bearer " }],
     "scoped without credentials" => ["GET", "/scoped", {}],
     "scoped without the API key" => ["GET", "/scoped", { "HTTP_AUTHORIZATION" => "Bearer good" }],
     "scoped without the bearer" => ["GET", "/scoped", { "HTTP_X_KEY" => "k" }]

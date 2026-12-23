@@ -151,7 +151,7 @@
                     "errors": {
                       "type": "array",
                       "items": {
-                        "oneOf": [
+                        "anyOf": [
                           {
                             "$ref": "#/components/schemas/Error_card_declined"
                           },
@@ -501,7 +501,13 @@
               "type": {
                 "type": "string"
               },
-              "input": {},
+              "input": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              },
               "ctx": {
                 "type": "object"
               }

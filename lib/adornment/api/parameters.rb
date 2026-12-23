@@ -140,10 +140,16 @@ module Adornment
           boolean(problems, :include_in_schema, include_in_schema)
           problems << "title: must be a String, got #{title.inspect}" if given?(title) && !title.is_a?(String)
           problems << "description: must be a String, got #{description.inspect}" if given?(description) && !description.is_a?(String)
-          problems << "examples: must be an Array, got #{examples.inspect}" if given?(examples) && !examples.is_a?(Array)
-          if given?(json_schema_extra) &&
-             !(json_schema_extra.is_a?(Hash) && json_schema_extra.keys.all? { |k| k.is_a?(Symbol) || k.is_a?(String) })
+          if given?(examples) && !examples.is_a?(Array) then problems << "examples: must be an Array, got #{examples.inspect}"
+          elsif given?(examples) && !Model::JSONSchema.json_value?(examples)
+            problems << "examples: must hold JSON values (plain data: the document is written from them), got #{examples.inspect}"
+          end
+          return unless given?(json_schema_extra)
+
+          if !(json_schema_extra.is_a?(Hash) && json_schema_extra.keys.all? { |k| k.is_a?(Symbol) || k.is_a?(String) })
             problems << "json_schema_extra: must be a Hash with Symbol or String keys, got #{json_schema_extra.inspect}"
+          elsif !Model::JSONSchema.json_value?(json_schema_extra)
+            problems << "json_schema_extra: must hold JSON values (plain data: the document is written from them), got #{json_schema_extra.inspect}"
           end
         end
 

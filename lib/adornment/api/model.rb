@@ -72,12 +72,10 @@ module Adornment
         @json = json
         @casing = casing
         @variant = casing && ModelAdapter.cased(model, casing) # compiled now, with every class inside it
-        if direction == :output
-          @renamed = Model::Shared::Wire.renames?(model) # a field has a `key:` of its own
-          @reader = Reader::Plan.build(model)
-          # {#render}'s one pass, generated now: requests compile nothing
-          @variant ? @variant.compile_wire! : model.__model_compile_to_h!
-        end
+        # What writes its output under other names than the Ruby ones: the casing, or a field's own `key:`.
+        @writer = @variant || (model.cased(:declared) if Model::Serializer.renames?(model))
+        # {#render}'s one pass, generated now: requests compile nothing
+        (@writer ? @writer.compile_attributes! : model.__model_compile_attributes!) if direction == :output
         freeze
       end
 
@@ -111,8 +109,8 @@ module Adornment
       end
 
       # Validates and dumps a return value: an instance of the class is dumped as it is (its
-      # declared fields); a Hash or an application object is read field by field ({Reader}),
-      # validated, then dumped.
+      # declared fields); a Hash or an application object (an ORM row, a Struct, anything with
+      # the declared readers) is read field by field and validated on the way.
       # @return [Schema::Result] the dumped output (JSON-compatible): Symbol keys, or String keys
       #   for a class whose names differ outside Ruby
       def serialize(value)
@@ -123,21 +121,15 @@ module Adornment
       end
       alias dump serialize
 
-      # {#serialize} without its Result: the dumped output, or the model's Failure. A value read
-      # field by field is validated and dumped in one pass (`validate_to_h`, or the casing's
-      # `validate_to_wire`: no instance).
+      # {#serialize} without its Result: the dumped output, or the model's Failure. The model reads,
+      # validates and dumps the value in one pass (no instance).
       # @api private
       # @return [Hash, Adornment::Model::Failure]
       # @raise [ResponseValidationError] when two map keys are one in the casing
       def render(value)
-        return cased_render(value) if @variant
-        return @renamed ? Model::Shared::Wire.dump(@model, value) : @model.__model_dump(value) if value.is_a?(@model)
-
-        input = @reader ? @reader.read(value) : Reader.read(@model, value)
-        return @model.validate_to_h(input) unless @renamed
-
-        result = @model.validate(input)
-        result.instance_of?(Model::Failure) ? result : Model::Shared::Wire.dump(@model, result)
+        @writer ? @writer.validate_attributes_to_wire(value) : @model.validate_attributes_to_h(value)
+      rescue Model::Casing::KeyConflict => e
+        raise ResponseValidationError, e.message
       end
 
       # @return [Hash] the standalone JSON Schema of the model in this adapter's direction (nested
@@ -168,198 +160,6 @@ module Adornment
 
       NO_ISSUES = [].freeze
       NO_PATH = [].freeze
-
-      private
-
-      # Output in a casing: an instance is written as it is; anything else is read field by field,
-      # then validated and written in one pass.
-      def cased_render(value)
-        return @variant.to_wire(value) if value.is_a?(@model)
-
-        @variant.validate_to_wire(@reader ? @reader.read(value) : Reader.read(@model, value))
-      rescue Model::Casing::KeyConflict => e
-        raise ResponseValidationError, e.message
-      end
-    end
-
-    # Reads application values (a Hash with String or Symbol keys, a Struct, a Data, any object
-    # with readers) into the String-keyed input a Model class validates, guided by the class's IR:
-    # for each declared field, the Hash's key (its name outside Ruby or its Ruby one) or the
-    # object's public reader of the same name; a
-    # field neither has is left missing (its default applies). Nested models, list items and map
-    # values are read the same way; a list may be any object with `to_ary` (a loaded ORM
-    # association). Instances of the declared class (or a subclass) are kept as they are. Only
-    # declared readers are called, never an attribute enumeration.
-    # @api private
-    module Reader
-      class << self
-        # @param model [Class]
-        # @return [Object] the input for `model.validate` (the value itself when it cannot be read)
-        def read(model, value)
-          return value if value.is_a?(model)
-
-          if value.is_a?(Hash)
-            input = {}
-            model.schema[:fields].each do |field|
-              key = Model::IR.key(field)
-              found = if value.key?(key) then value[key]
-                      elsif value.key?(field[:name]) then value[field[:name]]
-                      elsif value.key?(field[:name].name) then value[field[:name].name]
-                      else next
-                      end
-              input[key] = node(field[:type], found) unless Model::Unset.equal?(found)
-            end
-            return input
-          end
-          return value if value.nil? || PLAIN.any? { |type| value.is_a?(type) }
-
-          input = {}
-          model.schema[:fields].each do |field|
-            next unless value.respond_to?(field[:name])
-
-            found = value.public_send(field[:name])
-            input[Model::IR.key(field)] = node(field[:type], found) unless Model::Unset.equal?(found)
-          end
-          input
-        end
-
-        PLAIN = [String, Symbol, Numeric, Array, TrueClass, FalseClass].freeze
-        # The node kinds {#node} converts; any other value is passed as it is.
-        READ = %i[dto list map].freeze
-        private_constant :PLAIN, :READ
-
-        private
-
-        def node(type, value)
-          return value if value.nil?
-
-          case type[:kind]
-          when :dto then read(type[:class], value)
-          when :list
-            return value if value.instance_of?(Array) && !READ.include?(type[:item][:kind]) # its items are read as they are
-
-            value = value.to_ary if !value.is_a?(Array) && value.respond_to?(:to_ary)
-            value.is_a?(Array) ? value.map { |item| node(type[:item], item) } : value
-          when :map
-            value.is_a?(Hash) ? value.transform_values { |item| node(type[:value], item) } : value
-          else value
-          end
-        end
-      end
-
-      # {Reader.read} for one Model class, compiled from its IR when an output adapter is built:
-      # each field's String key, Symbol and nested reader are looked up once, not per value.
-      # It reads exactly what {Reader.read} reads.
-      class Plan
-        ABSENT = Object.new.freeze
-
-        # @param model [Class]
-        # @return [Plan] frozen, with every nested plan
-        def self.build(model)
-          plans = {}.compare_by_identity
-          plan = plan(model, plans)
-          plans.each_value(&:freeze)
-          plan
-        end
-
-        # @param plans [Hash{Class => Plan}] the plans built so far (a model may contain itself)
-        def self.plan(model, plans)
-          return plans[model] if plans.key?(model)
-
-          plans[model] = new(model) # before its fields: a field may lead back to it
-          plans[model].compile(plans)
-        end
-
-        def initialize(model)
-          @model = model
-          @fields = nil
-        end
-
-        # @api private
-        # @return [Plan] self
-        def compile(plans)
-          @fields = @model.schema[:fields].map do |field|
-            key = Model::IR.key(field)
-            [key, field[:name], Plan.node(field[:type], plans), (field[:name].name if field.key?(:key))].freeze
-          end.freeze
-          self
-        end
-
-        # @return [Object] what {Reader.read} returns for `value`
-        def read(value)
-          return value if value.is_a?(@model)
-          return read_hash(value) if value.is_a?(Hash)
-          return value if value.nil? || PLAIN.any? { |type| value.is_a?(type) }
-
-          input = {}
-          @fields.each do |key, name, node|
-            next unless value.respond_to?(name)
-
-            found = value.public_send(name)
-            next if Model::Unset.equal?(found)
-
-            input[key] = node.nil? || found.nil? ? found : node.read(found)
-          end
-          input
-        end
-
-        # @return [#read, nil] how a field's value is read; nil when it is passed as it is
-        def self.node(type, plans)
-          case type[:kind]
-          when :dto then plan(type[:class], plans)
-          when :list then ListNode.new(item: node(type[:item], plans))
-          when :map then MapNode.new(value_node: node(type[:value], plans))
-          end
-        end
-
-        PLAIN = [String, Symbol, Numeric, Array, TrueClass, FalseClass].freeze
-
-        private
-
-        def read_hash(value)
-          input = {}
-          exact = value.instance_of?(Hash) # fetch reads a plain Hash as key? and [] do
-          @fields.each do |key, name, node, text|
-            if exact
-              found = value.fetch(key, ABSENT)
-              found = value.fetch(name, ABSENT) if ABSENT.equal?(found)
-              found = value.fetch(text, ABSENT) if text && ABSENT.equal?(found)
-              next if ABSENT.equal?(found)
-            elsif value.key?(key) then found = value[key]
-            elsif value.key?(name) then found = value[name]
-            elsif text && value.key?(text) then found = value[text]
-            else next
-            end
-            next if Model::Unset.equal?(found)
-
-            input[key] = node.nil? || found.nil? ? found : node.read(found)
-          end
-          input
-        end
-      end
-
-      # A list field: its items read by `item` (nil: as they are, so a plain Array is not copied).
-      ListNode = Data.define(:item) do
-        def read(value)
-          return value if item.nil? && value.instance_of?(Array)
-
-          value = value.to_ary if !value.is_a?(Array) && value.respond_to?(:to_ary)
-          return value unless value.is_a?(Array)
-
-          return value.map { |element| element } unless item
-
-          value.map { |element| element.nil? ? element : item.read(element) }
-        end
-      end
-
-      # A map field: its values read by `value_node` (nil: as they are).
-      MapNode = Data.define(:value_node) do
-        def read(value)
-          return value unless value.is_a?(Hash)
-
-          value.transform_values { |element| value_node.nil? || element.nil? ? element : value_node.read(element) }
-        end
-      end
     end
 
     # A parameter's type (a scalar, `List[...]`, `Optional[...]`, a model for Body lists),

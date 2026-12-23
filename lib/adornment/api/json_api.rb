@@ -199,8 +199,6 @@ module Adornment
 
       @lock = Mutex.new
       @definitions = {}.compare_by_identity
-      # The compiled reader of each class whose Hashes and application objects documents read
-      @readers = {}.compare_by_identity
 
       class << self
         # @param schema [Class, Array(Class)] a resource class, or `[Resource]`
@@ -324,6 +322,11 @@ module Adornment
           include = include.join(",") if include.is_a?(Array)
           fields = nil
           query.each do |key, value|
+            unless key.valid_encoding? # no pattern reads it
+              raise InvalidSelection, "fields: a resource type must be UTF-8 text" if key.b.start_with?("fields[")
+
+              next
+            end
             match = FIELDS_KEY.match(key) or next
             (fields ||= {})[match[1]] = value.is_a?(Array) ? value.join(",") : value.to_s
           end
@@ -363,16 +366,9 @@ module Adornment
         end
 
         def instance(model, item, what)
-          return item if item.is_a?(model)
-
-          result = model.validate(reader(model).read(item))
+          result = model.validate_attributes(item)
           Outputs.invalid!(what, result.errors.map { |error| ModelAdapter.issue(error) }) if result.failure?
           result
-        end
-
-        # @return [Reader::Plan] built once per class (read without the lock, as {#definition} is)
-        def reader(model)
-          @readers[model] || @lock.synchronize { @readers[model] ||= Reader::Plan.build(model) }
         end
 
         def document(data, included, meta)
@@ -387,6 +383,7 @@ module Adornment
           declaration = resource(klass) or
             raise Model::DefinitionError, "#{label} is not a resource: include Adornment::API::JSONAPI::Resource[type: ...]"
 
+          klass.__model_compile_attributes! # requests compile nothing
           fields = klass.schema[:fields]
           id = fields.find { |field| field[:name] == declaration.id } or
             raise Model::DefinitionError, "#{label}: the resource id field #{declaration.id} is not a field of #{label}"
@@ -468,10 +465,12 @@ module Adornment
         def include_tree(model, include, casing)
           paths = case include
                   when nil then []
-                  when String then include.split(",")
-                  when Array then include.flat_map { |path| path.to_s.split(",") }
+                  when String then text(include, "include").split(",")
+                  when Array then include.flat_map { |path| text(path.to_s, "include").split(",") }
                   else raise InvalidSelection, "include must be a String or an Array of Strings, got #{include.inspect}"
                   end
+          raise InvalidSelection, "include lists #{paths.size} paths, more than #{Limits::INCLUDE_PATHS}" if paths.size > Limits::INCLUDE_PATHS
+
           tree = {}
           paths.each do |path|
             path = path.strip
@@ -479,7 +478,12 @@ module Adornment
 
             node = tree
             klass = model
-            path.split(".").each do |segment|
+            segments = path.split(".", Limits::INCLUDE_DEPTH + 2)
+            if segments.size > Limits::INCLUDE_DEPTH
+              raise InvalidSelection, "include path #{"#{path[0, 40]}...".inspect} follows more than #{Limits::INCLUDE_DEPTH} relationships"
+            end
+
+            segments.each do |segment|
               definition = definition(klass, casing)
               relationship = definition.relationships.find { |r| r.key == segment || r.name.name == segment }
               raise InvalidSelection, "include path #{path.inspect}: #{definition.type} has no relationship #{segment.inspect}" unless relationship
@@ -489,6 +493,14 @@ module Adornment
             end
           end
           deep_freeze(tree)
+        end
+
+        # @return [String] `value`
+        # @raise [InvalidSelection] for bytes that are not text: nothing can be looked up by them
+        def text(value, what)
+          raise InvalidSelection, "#{what} must be UTF-8 text" unless value.valid_encoding?
+
+          value
         end
 
         def deep_freeze(tree)
@@ -502,10 +514,10 @@ module Adornment
 
           members = reachable_members(model, casing)
           fields.to_h do |type, names|
-            type = type.to_s
+            type = text(type.to_s, "fields: a resource type")
             known = members[type] or raise InvalidSelection, "fields[#{type}]: #{type} is not a resource type of this document"
             list = case names
-                   when String then names.split(",").map(&:strip).reject(&:empty?)
+                   when String then text(names, "fields[#{type}]").split(",").map(&:strip).reject(&:empty?)
                    when Array then names.map(&:to_s)
                    else raise InvalidSelection, "fields[#{type}] must be a String or an Array of Strings, got #{names.inspect}"
                    end

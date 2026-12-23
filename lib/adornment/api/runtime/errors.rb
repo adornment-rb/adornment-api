@@ -9,10 +9,17 @@ module Adornment
       # Their header declarations, built once (no request builds one for a built-in error).
       BUILTIN_HEADER_SPECS = BUILTIN_ERRORS.to_h { |klass| [klass, Outputs::HeaderSpec.new(klass.headers_spec)] }.compare_by_identity.freeze
 
-      # Which {HTTPError} answers an exception that is not one, built when the app is built from
-      # every `from` declaration that exists by then and the `ExceptionHandler` methods of the
-      # app's `error_handlers:` classes. One entry per exception class; an exception is answered by
-      # the entry of its nearest ancestor.
+      # Which {HTTPError} answers an exception that is not one, built when the app is built: from
+      # the `from` declarations of the error classes the app uses (those its operations and
+      # dependencies declare, those its handlers return, and the built-in ones) and from the
+      # `ExceptionHandler` methods of its `error_handlers:` classes. An error class the app never
+      # names maps nothing for it, and cannot stop it from being built. One entry per exception
+      # class; an exception is answered by the entry of its nearest ancestor.
+      #
+      # It is built in two steps, because `Raises Orders::Declined` names an exception before the
+      # app's errors are known: while the operations are compiled, {#declared} finds the mapping of
+      # an exception among every `from` there is; {#close} then keeps the mappings of the classes
+      # the app turned out to use, and freezes the registry. Requests read {#resolve} only.
       class ErrorRegistry
         # @!attribute [r] exception
         #   @return [Module] the exception class it answers
@@ -24,6 +31,65 @@ module Adornment
         #   @return [String] where it was declared, for messages
         Entry = Data.define(:exception, :errors, :converter, :location)
 
+        # What there is among the error classes of the process: every `from`, and what is wrong with
+        # the classes an app uses.
+        module Classes
+          class << self
+            # @return [Hash{Module => Array<ErrorSettings::Mapping>}] every `from` there is, by exception
+            def mappings
+              error_classes(HTTPError).select { |klass| current?(klass) }.flat_map(&:mappings).group_by(&:exception).compare_by_identity
+            end
+
+            # @return [Array<Class>] `klass` and every subclass of it that still exists
+            def error_classes(klass) = [klass, *klass.subclasses.flat_map { |sub| error_classes(sub) }]
+
+            # Whether `klass` is still the class its name refers to. A code reloader (rack-unreloader,
+            # Zeitwerk) removes the constant and defines the class again; the old class lives on in
+            # `subclasses` until it is garbage collected, and its `from` would map twice. Classes
+            # without a constant name (anonymous, or under an anonymous module) count as current.
+            def current?(klass)
+              name = klass.name
+              return true if name.nil? || name.start_with?("#<")
+
+              Object.const_get(name).equal?(klass)
+            rescue NameError
+              false
+            end
+
+            # Compiles the errors the app answers with (so no request compiles one), and checks them:
+            # no field named like an error member or an `Exception` method; and one class per code
+            # among the declared ones (built-in errors aside: `NotFoundError` may say "not_found"
+            # too). Other error classes are left alone: one that is raised all the same compiles then.
+            # @param used [Array<Class>] the built-in errors, the declared ones (with what declared
+            #   exceptions map to), and the return types of the app's error handlers
+            # @param declared [Array<Class>] the errors its operations declare
+            # @param problems [Array<String>]
+            def check(used, declared, problems)
+              used.uniq.each do |klass|
+                label = klass.name || klass.inspect
+                begin
+                  klass.__model_compile!
+                rescue Adornment::DefinitionError, Model::DefinitionError => e
+                  next problems << "#{label}: #{e.message}"
+                end
+
+                klass.schema[:fields].each do |field|
+                  next unless ErrorSettings::RESERVED.include?(field[:name])
+
+                  problems << "#{field[:location] || label}: #{label} field #{field[:name]} is reserved " \
+                              "(an HTTPError member or an Exception method); rename it"
+                end
+              end
+              (declared.uniq - BUILTIN_ERRORS).group_by(&:code).each do |code, same|
+                next unless same.size > 1
+
+                names = same.map { |k| k.name || k.inspect }.join(", ")
+                problems << "error code #{code.inspect} is used by #{names}; give each its own code"
+              end
+            end
+          end
+        end
+
         # A handler method's arity => its converter.
         INVOKERS = {
           1 => -> (method) { -> (exc, _env) { method.call(exc) } },
@@ -32,67 +98,14 @@ module Adornment
 
         class << self
           # @param handler_classes [Array<Class>] `App[error_handlers:]`
-          # @param problems [Array<String>] filled with what cannot be registered
-          # @return [ErrorRegistry]
+          # @param problems [Array<String>] filled with what cannot be registered, until {#close}
+          # @return [ErrorRegistry] open: {#close} it when the app's errors are known
           def build(handler_classes, problems)
-            mapped = error_classes(HTTPError).select { |klass| current?(klass) }.flat_map(&:mappings)
-                                             .filter_map { |mapping| from_entry(mapping, problems) }
-            handled = handler_classes.uniq.flat_map { |klass| handler_entries(klass, problems) }
-            (mapped + handled).group_by(&:exception).each_value do |same|
-              next if same.size == 1
-
-              problems << "#{same.first.exception.inspect} mapped #{same.size} times: #{same.map(&:location).sort.join(', ')}"
-            end
-            new((mapped + handled).to_h { |entry| [entry.exception, entry] }, handled.flat_map(&:errors).uniq.freeze)
+            new(handler_classes.uniq.flat_map { |klass| handler_entries(klass, problems) }, problems)
           end
 
-          # @return [Array<Class>] `klass` and every subclass of it that still exists
-          def error_classes(klass) = [klass, *klass.subclasses.flat_map { |sub| error_classes(sub) }]
-
-          # Whether `klass` is still the class its name refers to. A code reloader (rack-unreloader,
-          # Zeitwerk) removes the constant and defines the class again; the old class lives on in
-          # `subclasses` until it is garbage collected, and its `from` would map twice. Classes
-          # without a constant name (anonymous, or under an anonymous module) count as current.
-          def current?(klass)
-            name = klass.name
-            return true if name.nil? || name.start_with?("#<")
-
-            Object.const_get(name).equal?(klass)
-          rescue NameError
-            false
-          end
-
-          # Compiles the errors the app answers with (so no request compiles one), and checks them:
-          # no field named like an error member or an `Exception` method; and one class per code
-          # among the declared ones (built-in errors aside: `NotFoundError` may say "not_found"
-          # too). Other error classes are left alone: one that is raised all the same compiles then.
-          # @param used [Array<Class>] the built-in errors, the declared ones (with what declared
-          #   exceptions map to), and the return types of the app's error handlers
-          # @param declared [Array<Class>] the errors its operations declare
-          # @param problems [Array<String>]
-          def check(used, declared, problems)
-            used.uniq.each do |klass|
-              label = klass.name || klass.inspect
-              begin
-                klass.__model_compile!
-              rescue Adornment::DefinitionError, Model::DefinitionError => e
-                next problems << "#{label}: #{e.message}"
-              end
-
-              klass.schema[:fields].each do |field|
-                next unless ErrorSettings::RESERVED.include?(field[:name])
-
-                problems << "#{field[:location] || label}: #{label} field #{field[:name]} is reserved " \
-                            "(an HTTPError member or an Exception method); rename it"
-              end
-            end
-            (declared.uniq - BUILTIN_ERRORS).group_by(&:code).each do |code, same|
-              next unless same.size > 1
-
-              names = same.map { |k| k.name || k.inspect }.join(", ")
-              problems << "error code #{code.inspect} is used by #{names}; give each its own code"
-            end
-          end
+          # @return [Entry, nil] nil when the mapping has a problem (reported)
+          def entry(mapping, problems) = from_entry(mapping, problems)
 
           # The error a `from` block's Hash describes: its fields, `source:` and `detail:`.
           # @return [HTTPError]
@@ -155,12 +168,57 @@ module Adornment
         # @return [Array<Class>] every error the app's handlers may return
         attr_reader :handler_errors
 
-        # @param entries [Hash{Module => Entry}]
-        # @param handler_errors [Array<Class>]
-        def initialize(entries, handler_errors = [].freeze)
-          @entries = entries.compare_by_identity.freeze
-          @handler_errors = handler_errors
+        # @param handled [Array<Entry>] the entries of the app's handlers
+        # @param problems [Array<String>]
+        def initialize(handled, problems = [])
+          @handled = handled
+          @handler_errors = handled.flat_map(&:errors).uniq.freeze
+          @problems = problems
+          @known = nil
+          @entries = nil
+        end
+
+        # While the app is compiled: what answers an exception class that a `Raises` names. Among
+        # the handlers and every `from` there is, the nearest ancestor's; two `from` for it are a
+        # problem of this app, which names the exception.
+        # @param exception [Module]
+        # @return [Entry, nil]
+        def declared(exception)
+          handled = @handled.to_h { |entry| [entry.exception, entry] }.compare_by_identity
+          @known ||= Classes.mappings
+          exception.ancestors.each do |mod|
+            return handled[mod] if handled.key?(mod)
+
+            mappings = @known[mod] or next
+            twice(mod, mappings.map { |mapping| location(mapping) }) if mappings.size > 1
+            return self.class.entry(mappings.first, @problems)
+          end
+          nil
+        end
+
+        # Keeps the `from` mappings of the error classes the app uses, with its handlers, and
+        # freezes the registry.
+        # @param used [Array<Class>] the built-in errors, the declared ones and the handlers' return types
+        # @return [self]
+        def close(used)
+          mapped = used.uniq.flat_map(&:mappings).filter_map { |mapping| self.class.entry(mapping, @problems) }
+          entries = mapped + @handled
+          entries.group_by(&:exception).each_value { |same| twice(same.first.exception, same.map(&:location)) if same.size > 1 }
+          @entries = entries.to_h { |entry| [entry.exception, entry] }.compare_by_identity.freeze
+          unused = (@known || Classes.mappings).reject { |exception, _| @entries.key?(exception) }
+          @unused = unused.transform_values { |mappings| location(mappings.first) }.compare_by_identity.freeze
+          @problems = @known = nil
           freeze
+        end
+
+        # For the log line of an exception nothing answers: the `from` that would have, on an error
+        # class this app does not use.
+        # @return [String, nil]
+        def unused(exception)
+          exception.ancestors.each do |mod|
+            return " (#{mod.inspect} is mapped by #{@unused[mod]}, an error no operation of this app declares)" if @unused.key?(mod)
+          end
+          nil
         end
 
         # @param exception [Module]
@@ -171,6 +229,15 @@ module Adornment
             return entry if entry
           end
           nil
+        end
+
+        private
+
+        def location(mapping) = "#{mapping.error.name || mapping.error.inspect} (#{mapping.location})"
+
+        def twice(exception, locations)
+          problem = "#{exception.inspect} mapped #{locations.size} times: #{locations.sort.join(', ')}"
+          @problems << problem unless @problems.include?(problem)
         end
       end
 
@@ -185,8 +252,9 @@ module Adornment
       # added to the {OpenAPI::Components}) and `openapi_body(refs)` (the response schema of the
       # errors one status may answer with). The document and the wire come from the same object.
       module Renderers
-        # JSON text of an error body. An error repeats the input it rejects, which may hold bytes that are not
-        # text: they are written as U+FFFD.
+        # JSON text of an error body. An error repeats the input it rejects, which may hold what JSON
+        # cannot: bytes that are not text are written as U+FFFD, and a number that is not finite
+        # (a JSON parser reads `1e400` as infinity) as its name, "Infinity".
         # @return [String]
         def self.json(body)
           Model::JSONOutput.generate(body)
@@ -194,9 +262,27 @@ module Adornment
           Model::JSONOutput.generate(scrub(body))
         end
 
+        # What an error document repeats of an input it rejects (`meta.input`): a JSON scalar. A
+        # String is cut, a number that is not finite is its name, a file is `"<file>"`. An object or
+        # a list is not repeated (it is the client's whole body, or holds what the failed field
+        # does not: a password next to it), and neither is nil.
+        # @return [String, Integer, Float, true, false, nil]
+        def self.echo(value)
+          case value
+          when ::String then value.size > Limits::ECHO ? "#{value[0, Limits::ECHO]}..." : value
+          when ::Integer then value if value.bit_length <= Limits::ECHO_BITS
+          when ::Float then value.finite? ? value : value.to_s
+          when true, false then value
+          when ::Hash then FILE if value.key?(:tempfile) # a multipart file part, as Rack reads it
+          when UploadFile then FILE
+          end
+        end
+        FILE = "<file>"
+
         def self.scrub(value)
           case value
           when ::String then value.valid_encoding? ? value : value.scrub
+          when ::Float then value.finite? ? value : value.to_s
           when ::Array then value.map { |item| scrub(item) }
           when ::Hash then value.to_h { |key, item| [scrub(key), scrub(item)] }
           else value
@@ -285,7 +371,7 @@ module Adornment
                              "required" => ["code", "message", *fields["required"]] })
           end
 
-          def openapi_body(refs) = refs.one? ? refs.first : { "oneOf" => refs }
+          def openapi_body(refs) = OpenAPI.any_of(refs)
 
           INSTANCE = new
 
@@ -302,7 +388,7 @@ module Adornment
         # `code`, `title` (the class's), `detail` (left out when it only repeats the title),
         # `source` (only when it points at an input of the request: a `pointer` to a value the
         # request body has, a query `parameter` or a `header`) and `meta` (the error's fields; a
-        # validation error's `type`, `input` and `ctx`).
+        # validation error's `type`, `input` and `ctx`; of the input, what {Renderers.echo} repeats).
         class JSONAPI
           # Location => how it is shown as a `source` member (none for path parameters and cookies,
           # nor for a failure of the whole query string, which names no parameter).
@@ -349,7 +435,8 @@ module Adornment
           SOURCE_SCHEMA = { "type" => "object",
                             "properties" => %w[pointer parameter header].to_h { |key| [key, { "type" => "string" }] } }.freeze
           VALIDATION_META = { "type" => "object",
-                              "properties" => { "type" => { "type" => "string" }, "input" => {}, "ctx" => { "type" => "object" } },
+                              "properties" => { "type" => { "type" => "string" }, "input" => { "type" => %w[string number boolean] },
+                                                "ctx" => { "type" => "object" } },
                               "required" => %w[type] }.freeze
 
           # `Error_<code>`: one error object, with `code` and `title` as constants and the
@@ -366,7 +453,7 @@ module Adornment
           end
 
           def openapi_body(refs)
-            { "type" => "object", "properties" => { "errors" => { "type" => "array", "items" => refs.one? ? refs.first : { "oneOf" => refs } } },
+            { "type" => "object", "properties" => { "errors" => { "type" => "array", "items" => OpenAPI.any_of(refs) } },
               "required" => %w[errors] }
           end
 
@@ -379,12 +466,22 @@ module Adornment
           # One error object; `detail` is one failed input of a validation error.
           def object(error, detail, source)
             text = detail ? detail.msg : error.detail
-            meta = detail ? { type: detail.type, input: detail.input, ctx: detail.ctx }.compact : Renderers.meta(error, @casing)
+            meta = detail ? validation_meta(detail) : Renderers.meta(error, @casing)
             out = { status: error.status.to_s, code: error.code, title: error.title }
             out[:detail] = text unless text == error.title
             out[:source] = source if source
             out[:meta] = meta unless meta.empty?
             out
+          end
+
+          # A failed input's `type`, what is repeated of it (nothing for a missing field: its
+          # input is the object it is missing from) and `ctx`.
+          def validation_meta(detail)
+            meta = { type: detail.type }
+            input = Renderers.echo(detail.input) unless detail.type == "missing"
+            meta[:input] = input unless input.nil?
+            meta[:ctx] = detail.ctx if detail.ctx
+            meta
           end
         end
 

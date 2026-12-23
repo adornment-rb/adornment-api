@@ -8,7 +8,8 @@ module SecurityFixture
   S = R::Security
 
   OAUTH2 = S::OAuth2PasswordBearer.new(
-    token_url: "/token", scopes: { "me" => "Read information about the current user.", "items" => "Read items." }
+    token_url: "/token",
+    scopes: { "me" => "Read information about the current user.", "items" => "Read items.", "status" => "Read the system's status." }
   )
   API_QUERY = S::APIKeyQuery.new(name: "api_key", auto_error: false)
   API_COOKIE = S::APIKeyCookie.new(name: "session", description: "The session cookie")
@@ -54,14 +55,34 @@ module SecurityFixture
     end
   end
 
-  # Reaches a scheme but takes no SecurityScopes: the scopes of every path are still documented.
+  # Reaches a scheme and takes the scopes required on the way to it (a real one compares them with
+  # the token's): the scopes of every path are documented.
   class TokenHolder
     include R::Deps[]
 
     attr_reader :token
 
-    Params token: Security[OAUTH2]
-    def initialize(token:) = (@token = token)
+    Params token: Security[OAUTH2], security_scopes: SecurityScopes
+    def initialize(token:, security_scopes:) = (@token = token)
+  end
+
+  # The same for the authorization code and the client credentials schemes.
+  class CodeGrant
+    include R::Deps[]
+
+    attr_reader :token
+
+    Params token: Security[CODE], security_scopes: SecurityScopes
+    def initialize(token:, security_scopes:) = (@token = token)
+  end
+
+  class ClientGrant
+    include R::Deps[]
+
+    attr_reader :authorization
+
+    Params authorization: Security[CLIENT], security_scopes: SecurityScopes
+    def initialize(authorization:, security_scopes:) = (@authorization = authorization)
   end
 
   class ActiveUser
@@ -124,13 +145,13 @@ module SecurityFixture
 
     Get "/code"
     Output Out
-    Params token: Security[CODE, scopes: ["read"]]
-    def code(token:) = { v: token }
+    Params grant: Security[CodeGrant, scopes: ["read"]]
+    def code(grant:) = { v: grant.token }
 
     Get "/client"
     Output Out
-    Params authorization: Security[CLIENT, scopes: ["admin"]]
-    def client(authorization:) = { v: authorization }
+    Params grant: Security[ClientGrant, scopes: ["admin"]]
+    def client(grant:) = { v: grant.authorization }
 
     Get "/oidc"
     Output Out
@@ -191,7 +212,7 @@ module SecurityFixture
     Post "/items"
     Output Out
     Params item: Body[ItemIn]
-    def create_item(item:) = { v: item[:name] }
+    def create_item(item:) = { v: item.name }
 
     Post "/embedded"
     Output Out

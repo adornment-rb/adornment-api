@@ -601,7 +601,10 @@
               "$ref": "#/components/schemas/ValidationError"
             }
           }
-        }
+        },
+        "required": [
+          "detail"
+        ]
       },
       "ParametersFixture.HealthOut": {
         "type": "object",

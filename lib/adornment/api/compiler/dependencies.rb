@@ -81,6 +81,22 @@ module Adornment
           @keys = {} # [class, scopes] => the one frozen key used for it
           @uses_scopes = {}
           @definitions.each_key { |klass| uses_scopes?(klass, []) }
+          @definitions.each do |klass, definition|
+            definition.children.each { |ref| check_scopes("#{name(klass)}#initialize", ref.target, ref.scopes) }
+          end
+        end
+
+        # Scopes are only declared by the framework: it cannot read a token, so something that
+        # takes `SecurityScopes` has to compare them. Scopes on a target that will never see them
+        # are a problem, because the document would promise a check that no code makes.
+        # @param where [String] the declaration's place
+        def check_scopes(where, target, scopes)
+          return if scopes.empty? || sees_scopes?(target, NONE)
+
+          takes = if target.is_a?(Class) then "neither #{name(target)} nor a dependency it builds takes"
+                  else "a security scheme only reads the credential, it does not take"
+                  end
+          @problems << "#{where}: scopes #{scopes.inspect} on #{name(target)} are checked by nothing: #{takes} SecurityScopes"
         end
 
         # @return [Array<Class>] the classes reachable from `classes` (stubs excluded: they build nothing)
@@ -116,7 +132,9 @@ module Adornment
                              solo: solo)
           end.freeze
           key = @uses_scopes[target] ? (@keys[[target, scopes.sort]] ||= [target, scopes.sort].freeze) : target
-          cache &&= !solo.key?(key)
+          # a scheme a dependency takes is asked for its credential before anything is built, and
+          # the request cache is where the dependency finds it
+          cache &&= !solo.key?(key) || (target.is_a?(Security::Scheme) && !stack.empty?)
           # The documentation key includes scopes for schemes, scoped declarations, and classes
           # that use scopes directly or through dependencies. This keeps distinct requirements visible.
           scoped = !own_scopes.empty? || target.is_a?(Security::Scheme) || @uses_scopes[target] ||
@@ -177,6 +195,16 @@ module Adornment
             @problems << "#{name(klass)}##{method}: Raises in a dependency class goes above def initialize"
           end
           Raises.errors_of(declared[:initialize])
+        end
+
+        # Whether the scopes declared on `target` reach a `SecurityScopes`. A stub, or a class that
+        # could not be read, may take them: only what is known not to is refused.
+        def sees_scopes?(target, stack)
+          return false unless target.is_a?(Class)
+          return true if @stubs.key?(target) || stack.include?(target)
+
+          definition = @definitions[target] or return true
+          definition.takes_scopes? || definition.needs.any? { |needed| sees_scopes?(needed, [*stack, target]) }
         end
 
         # Whether `klass` takes `SecurityScopes`, itself or through a dependency it builds.

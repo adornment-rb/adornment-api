@@ -30,10 +30,16 @@ module Adornment
             bodies = outputs.to_h { |output| [output.status, body(where, output, problems, casing)] }
             headers = outputs.to_h do |output|
               implicit = bodies[output.status].is_a?(API::Outputs::RedirectBody) ? { "Location" => String } : {}
-              [output.status, header_spec(where, implicit.merge(output.headers), problems)]
+              [output.status, header_spec(where, implicit.merge(declared_headers(where, output.headers, problems)), problems)]
             end
             API::Outputs::Spec.new(bodies, headers, outputs.first.status)
           end
+
+          # The statuses whose responses never have a body (RFC 9110): a server drops one, or sends
+          # what the client then reads as the start of the next response.
+          BODILESS = Class.new do
+            def cover?(status) = status < 200 || status == 204 || status == 304
+          end.new.freeze
 
           def body(where, output, problems, casing = nil)
             status = output.status
@@ -44,6 +50,11 @@ module Adornment
 
             schema = output.schema
             kind = MARKERS[schema] || KINDS[schema.class] || :schema
+            if BODILESS.cover?(status) && !%i[empty redirect].include?(kind)
+              problems << "#{where}: Output status #{status} has no body in HTTP (1xx, 204 and 304 never do): " \
+                          "declare `Output nil, status: #{status}`, or another status for #{schema.inspect}"
+              return nil
+            end
             unless output.casing.nil?
               problem = casing_problem(output, kind)
               problems << "#{where}: Output #{status}: casing: #{problem}" if problem
@@ -154,8 +165,22 @@ module Adornment
             found.respond_to?(:with_casing) ? found.with_casing(casing) : found
           end
 
+          # A header name as HTTP writes one (RFC 9110 `token`).
+          HEADER_NAME = /\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\z/
+
+          # @return [Hash] `headers`, or none when it is not a Hash of names (a problem)
+          def declared_headers(where, headers, problems)
+            return headers if headers.is_a?(Hash)
+
+            problems << "#{where}: Output headers: must be a Hash of name => type (\"X-Total\" => Integer), got #{headers.inspect}"
+            {}
+          end
+
           def header_spec(where, headers, problems)
             headers.each do |header, type|
+              unless (header.is_a?(String) || header.is_a?(Symbol)) && HEADER_NAME.match?(header)
+                next problems << "#{where}: header name #{header.inspect} must be a String of the characters HTTP allows in a header name"
+              end
               next if API::Outputs::HEADER_TYPES.key?(type)
 
               problems << "#{where}: header #{header} type must be one of #{API::Outputs::HEADER_TYPES.keys.join(', ')}, got #{type.inspect}"
@@ -178,7 +203,7 @@ module Adornment
           def declared_errors(where, error, registry, problems)
             return [error] if error.is_a?(Class) && error < HTTPError && error.status
 
-            entry = registry.resolve(error) if error.is_a?(Module) && !(error.is_a?(Class) && error <= HTTPError)
+            entry = registry.declared(error) if error.is_a?(Module) && !(error.is_a?(Class) && error <= HTTPError)
             return entry.errors.flat_map { |found| declared_errors(where, found, registry, problems) } if entry
 
             problems << "#{where}: Raises #{error.inspect} must be an Adornment::API::HTTPError subclass with a status, " \

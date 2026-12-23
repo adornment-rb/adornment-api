@@ -361,6 +361,30 @@ module ParametersSpec
         expect(details(request(app, :patch, "/items/2", json: "[1]")).first["type"]).to eq("model_attributes_type")
       end
 
+      it "refuses a JSON number of more than 10 000 digits before it is read, and takes the digits as text" do
+        out = echo
+        app = app_for do
+          Post "/any"
+          Output out
+          Params value: Body[Any, embed: true], note: Body[String, embed: true, default: ""]
+          define_method(:any) { |value:, note:| { got: [value.to_s.size, note.size] } }
+        end
+        digits = "7" * 10_000
+        post = lambda do |json|
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          response = request(app, :post, "/any", json: json)
+          [response, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started]
+        end
+        expect(body_of(post.call(%({"value":#{digits}})).first)).to eq("got" => [10_000, 0])
+        expect(body_of(post.call(%({"value":"#{digits}7","note":"a \\" #{digits}7"})).first)).to eq("got" => [10_001, 10_005])
+        [%({"value":#{digits}7}), %({"note":"a\\"","value":[1,-#{digits}7]}), %({"value":0.#{digits}7}), %({"value":#{'7' * 1_000_000}})].each do |json|
+          response, seconds = post.call(json)
+          expect(details(response)).to eq([{ "type" => "json_invalid", "loc" => ["body"], "msg" => "JSON decode error",
+                                             "ctx" => { "error" => "a number of more than 10000 digits" } }])
+          expect(seconds).to be < 0.05 # reading a million digits takes 0.2 s
+        end
+      end
+
       it "answers malformed JSON and wrong media types" do
         out = echo
         app = app_for do
@@ -545,12 +569,22 @@ module ParametersSpec
             kept << file.io
             raise "downstream"
           end
+
+          Post "/later"
+          Output nil, status: 204
+          Params file: Upload
+          define_method(:later) do |file:|
+            kept << file.io
+            raise NotImplementedError
+          end
         end
         request(app, :post, "/ok", env: multipart([["file", ["a.txt", "a"]]]))
         request(app, :post, "/boom", env: multipart([["file", ["b.txt", "b"]]]))
-        expect(kept.size).to eq(2)
-        expect(kept.map(&:closed?)).to eq([true, true])
-        expect(kept.map { |f| f.path.nil? || !File.exist?(f.path) }).to eq([true, true])
+        expect(request(app, :post, "/later", env: multipart([["file", ["c.txt", "c"]]]).merge("rack.errors" => StringIO.new)).status).to eq(500)
+        expect(kept.size).to eq(3)
+        expect(kept.map(&:closed?)).to eq([true, true, true])
+        expect(kept.map { |f| f.path.nil? || !File.exist?(f.path) }).to eq([true, true, true])
+        kept.clear
 
         strict = build(endpoint("StrictUpload") do
           Post "/boom"

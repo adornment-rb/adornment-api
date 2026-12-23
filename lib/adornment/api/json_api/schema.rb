@@ -55,6 +55,20 @@ module Adornment
               "properties" => properties, "required" => ["data"] }
           end
 
+          # A relationship of a request: its linkage. A resource that is only linked is read from its
+          # id alone, so one whose class requires more must be in `included`; a schema cannot tie an
+          # identifier to an included resource, so the relationship says it.
+          def request_relationship(model, relationship, casing)
+            schema = object({ "data" => linkage(model, relationship, casing) }, ["data"])
+            target = JSONAPI.definition(relationship.target, casing)
+            required = relationship.target.schema[:fields].select { |field| field[:required] && field[:name] != target.id }
+            return schema if required.empty?
+
+            names = required.map { |field| "`#{target.keys.fetch(field[:name])}`" }.join(", ")
+            schema.merge("description" => "A linked resource is read from `included`; one that is not there is read from its id alone. " \
+                                          "`#{target.type}` requires #{names}: include each resource linked here.")
+          end
+
           def carries_data?(model, casing)
             definition = JSONAPI.definition(model, casing)
             !definition.attributes.empty? || !definition.relationships.empty?
@@ -70,7 +84,7 @@ module Adornment
             attributes = object(definition.attributes.to_h { |field| [keys.fetch(field[:name]), generator.property(field, :input)] },
                                 required.map { |field| keys.fetch(field[:name]) })
             needed = fields.select { |field| field[:required] }.map { |field| field[:name] }
-            relationships = object(definition.relationships.to_h { |each| [each.key, object({ "data" => linkage(model, each, casing) }, ["data"])] },
+            relationships = object(definition.relationships.to_h { |each| [each.key, request_relationship(model, each, casing)] },
                                    definition.relationships.select { |each| needed.include?(each.name) }.map(&:key))
             properties = { "type" => { "const" => definition.type }, "id" => request_id(generator, id) }
             properties["attributes"] = attributes unless definition.attributes.empty?

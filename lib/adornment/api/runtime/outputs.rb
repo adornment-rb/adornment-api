@@ -21,7 +21,67 @@ module Adornment
 
       EMPTY_BODY = [].freeze
 
+      # Rack 2 keeps the cookies of a response in one `Set-Cookie` value, a line each; Rack 3 in a list.
+      COOKIE_LINES = ::Rack.release < "3"
+
+      # A value of a body that JSON cannot hold.
+      # @api private
+      class NotJSON < StandardError; end
+
+      # The `to_json` json gives every object: the text of its `to_s`.
+      GENERIC_TO_JSON = Object.instance_method(:to_json).owner
+
+      # JSON text of a response body. A field of a declared type holds what its type allows; an `Any`
+      # field holds whatever the action returned, so the writer has the last word: it writes plain
+      # data, Times and Dates (ISO 8601), numbers, and objects of classes with a `to_json` of their
+      # own. It refuses a Float that is not finite, a String that is not UTF-8 text, and any object it
+      # could only write as its `to_s` (`#<Order:0x000...>`).
+      WRITER = ::JSON::Coder.new do |value, key|
+        next value.to_s if key
+        next Model::Temporal.iso(value) if Model::Temporal.value?(value)
+
+        problem = Outputs.not_json(value)
+        raise NotJSON, problem if problem
+
+        ::JSON::Fragment.new(::JSON.generate(value))
+      end
+
       class << self
+        # @param value [Object] a rendered body
+        # @param what [String] the operation's label
+        # @return [String] its JSON text
+        # @raise [ResponseValidationError] when it holds what JSON cannot
+        def generate(value, what)
+          WRITER.dump(value)
+        rescue NotJSON, ::JSON::JSONError => e
+          raise ResponseValidationError, "#{what} returned what JSON cannot hold: #{e.message}"
+        end
+
+        # @param value [Object] a value json does not write by itself
+        # @return [String, nil] why the writer refuses it; nil when it writes it
+        def not_json(value)
+          case value
+          when ::Float then "#{value}, a number that is not finite"
+          when ::String then "a String that is not UTF-8 text (#{value.encoding}, #{value.bytesize} bytes)"
+          when ::Numeric, ::Symbol then nil
+          else
+            klass = value.class
+            "a #{klass}, which has no JSON form" if klass.instance_method(:to_json).owner.equal?(GENERIC_TO_JSON)
+          end
+        end
+
+        # Whether a header value would end its line: a server writes a header as one line, and what
+        # follows a line break is read as the next header, or as the body.
+        # @param value [Object] a header's value (a list of them for a header sent several times)
+        # @param lines [Boolean] whether the value is several, a line each ({COOKIE_LINES})
+        def breaks_line?(value, lines: false)
+          case value
+          when String then value.include?("\r") || value.include?("\0") || (!lines && value.include?("\n"))
+          when Array then value.any? { |item| breaks_line?(item) }
+          else false
+          end
+        end
+
         # @return [Hash, nil]
         def plain(value)
           return value if value.instance_of?(Hash) # the common case, without walking ancestors
@@ -68,8 +128,7 @@ module Adornment
         # @return [Array<String>]
         def write(value, what, headers, _selection = nil)
           headers["content-type"] = @type
-          # Times and Dates as ISO 8601; everything else as JSON.generate writes it.
-          [Model::JSONOutput.generate(render(value, what))]
+          [Outputs.generate(render(value, what), what)]
         end
 
         # @return [Hash]
@@ -163,13 +222,17 @@ module Adornment
 
         def adapter = nil
 
+        # What has `each` and is no body: its items are not the Strings a server writes.
+        NO_BODY = [Hash, Range, Struct, Set].freeze
+
         # @return [Array<String>, #each]
         def write(value, what, headers, _selection = nil)
           headers["content-type"] = @type
           return [value] if value.is_a?(String)
-          return value if value.respond_to?(:each)
+          return value if value.is_a?(Array) ? value.all?(String) : value.respond_to?(:each) && NO_BODY.none? { |type| value.is_a?(type) }
 
-          raise ResponseValidationError, "#{what} is declared `Output File` and must return a String or a Rack body, got #{value.class}"
+          raise ResponseValidationError, "#{what} is declared `Output File` and must return a String, an IO or a Rack body of Strings, " \
+                                         "got #{value.is_a?(Array) ? 'an Array that holds other things' : value.class}"
         end
       end
 
@@ -183,6 +246,9 @@ module Adornment
         def write(value, what, headers, _selection = nil)
           unless value.is_a?(String)
             raise ResponseValidationError, "#{what} is declared `Output Redirect` and must return a URL String, got #{value.class}"
+          end
+          if Outputs.breaks_line?(value)
+            raise ResponseValidationError, "#{what} is declared `Output Redirect`: the URL must not hold a line break or a NUL, got #{value.inspect}"
           end
 
           headers["location"] = value
@@ -222,7 +288,7 @@ module Adornment
         # @return [Array<String>]
         def write(value, what, headers, selection = nil)
           headers["content-type"] = JSONAPI::MEDIA_TYPE
-          [Model::JSONOutput.generate(document(value, what, selection))]
+          [Outputs.generate(document(value, what, selection), what)]
         end
 
         # @return [Hash]
@@ -303,8 +369,14 @@ module Adornment
 
         # @param actual [Headers] rewritten in place with stringified values
         # @return [Array<String>] undeclared header names
-        # @raise [ResponseValidationError] when a declared header is missing or mistyped
+        # @raise [ResponseValidationError] when a declared header is missing or mistyped, or any
+        #   header's value would end its line
         def check!(actual, what)
+          actual.each do |key, value|
+            next unless Outputs.breaks_line?(value, lines: COOKIE_LINES && key == "set-cookie")
+
+            raise ResponseValidationError, "#{what}: header #{key} must not hold a line break or a NUL, got #{value.inspect}"
+          end
           @headers.each do |key, (name, type)|
             value = actual[key]
             raise ResponseValidationError, "#{what} must set the declared header #{name}" if value.nil?

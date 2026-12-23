@@ -273,13 +273,14 @@ module RodaBench
 
     def missing(loc, input) = { type: "missing", loc: loc, msg: "Field required", input: input }
 
-    # The bearer token: nil unless the header is "Bearer <token>"
+    # The bearer token: nil unless the header is "Bearer <token>" with a token
     def bearer_token
       raw = env["HTTP_AUTHORIZATION"]
       return nil if raw.nil? || raw.empty?
 
       scheme, _, token = raw.partition(" ")
-      scheme.downcase == "bearer" ? token.strip : nil
+      token = token.strip
+      scheme.downcase == "bearer" && !token.empty? ? token : nil
     end
 
     def type_error(type, loc, input) = { type: type.to_s, loc: loc, msg: MESSAGES.fetch(type), input: input }

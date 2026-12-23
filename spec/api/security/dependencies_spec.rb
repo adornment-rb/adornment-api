@@ -98,10 +98,11 @@ module SecurityDependenciesSpec
         expect(request(app, :get, "/items/abc").status).to eq(401) # the action's own path value comes after
         expect([request(app, :get, "/items/abc", env: key).status, request(app, :get, "/items/3", env: key).status]).to eq([422, 200])
         # a dependency's Path parameter is validated in the dependency phase, before any dependency is built
-        expect(body_of(request(app, :get, "/boards/abc"))["detail"].first).to include("type" => "int_parsing", "loc" => %w[path board_id])
+        expect(request(app, :get, "/boards/abc").status).to eq(401) # and after the credential of a scheme listed behind it
+        expect(body_of(request(app, :get, "/boards/abc", env: key))["detail"].first).to include("type" => "int_parsing", "loc" => %w[path board_id])
       end
 
-      it "answers a dependency's own 422 before a later dependency's 401" do
+      it "answers a scheme's 401 before a dependency's own 422, also for a scheme listed after the dependency" do
         stub_const("KEY", S::APIKeyHeader.new(name: "X-Key"))
         stub_const("Paged", Class.new do
           include R::Deps[]
@@ -116,7 +117,8 @@ module SecurityDependenciesSpec
           Output out
           define_method(:a) { { v: 1 } }
         end)
-        expect(request(app, :get, "/a?page=x").status).to eq(422) # not the later dependency's 401
+        expect(request(app, :get, "/a?page=x").status).to eq(401)
+        expect(request(app, :get, "/a?page=x", env: { "HTTP_X_KEY" => "k" }).status).to eq(422)
       end
 
       it "rejects entries that are not classes, schemes or Security.scoped" do
@@ -135,6 +137,94 @@ module SecurityDependenciesSpec
         end
         expect(registry_problems { build(klass) })
           .to eq(["TestEndpoint#a: Operation dependencies: entries must be dependency classes, security schemes or Security.scoped(...), got :user"])
+      end
+    end
+
+    describe "credentials first" do
+      before do
+        stub_const("BUILT", [])
+        stub_const("ASKED", [])
+        stub_const("BEARER", Class.new(S::HTTPBearer) do
+          def call(request)
+            ASKED << :bearer
+            super
+          end
+        end.new(scheme_name: "bearer"))
+        stub_const("KEY", S::APIKeyHeader.new(name: "X-Key"))
+        stub_const("Pager", Class.new do
+          include R::Deps[]
+
+          Params page: Query[Integer, ge: 1, default: 1]
+          def initialize(page:) = BUILT << [:pager, page]
+        end)
+        stub_const("User", Class.new do
+          include R::Deps[]
+
+          attr_reader :token
+
+          Params credentials: Security[BEARER]
+          def initialize(credentials:)
+            BUILT << :user
+            @token = credentials.credentials
+          end
+        end)
+        stub_const("OrderIn", Models.build(n: Integer))
+      end
+
+      let(:app) do
+        out = self.out
+        build(endpoint do
+          Post "/order/{id}"
+          Output out
+          Params id: Path[Integer], order: Body[OrderIn], pager: Dep[Pager], user: Dep[User]
+          define_method(:order) { |id:, order:, pager:, user:| { v: [id, order.n, user.token] } }
+
+          Post "/keyed/{id}"
+          Operation dependencies: [Pager]
+          Output out
+          Params id: Path[Integer], user: Dep[User], key: Security[KEY]
+          define_method(:keyed) { |id:, user:, key:| { v: [id, user.token, key] } }
+        end)
+      end
+
+      def post(path, body, headers = {})
+        response = request(app, :post, path, env: { :input => body, "CONTENT_TYPE" => "application/json" }.merge(headers))
+        [response.status, body_of(response)]
+      end
+
+      let(:unauthorized) { [401, { "detail" => "Not authenticated" }] }
+      let(:token) { { "HTTP_AUTHORIZATION" => "Bearer t" } }
+
+      it "answers a request without the credential of a scheme a dependency takes with 401, whatever else is wrong with it" do
+        expect(post("/order/1", JSON.generate(n: 1))).to eq(unauthorized)
+        expect(post("/order/x?page=0", JSON.generate(n: "zz"))).to eq(unauthorized)
+        expect(post("/order/x", "not json", "QUERY_STRING" => "page=0&%zz")).to eq(unauthorized)
+        expect(BUILT).to be_empty # no dependency before the scheme's, either
+      end
+
+      it "asks every scheme first, in the order they are declared" do
+        expect(post("/keyed/x?page=0", "")).to eq(unauthorized)
+        expect(post("/keyed/x?page=0", "", "HTTP_X_KEY" => "k").first).to eq(401) # the dependency's bearer token
+        expect(post("/keyed/x?page=0", "", token).first).to eq(401) # the action's key
+        expect(BUILT).to be_empty
+        expect(post("/keyed/7?page=2", "", token.merge("HTTP_X_KEY" => "k"))).to eq([200, { "v" => [7, "t", "k"] }])
+        expect(BUILT).to eq([[:pager, 2], :user])
+      end
+
+      it "reports an authenticated request's errors as before: every one, in one answer, and nothing built" do
+        status, body = post("/order/x?page=0", JSON.generate(n: "zz"), token)
+        expect([status, body["detail"].map { |detail| detail.values_at("loc", "type") }])
+          .to eq([422, [[%w[query page], "greater_than_equal"], [%w[path id], "int_parsing"], [%w[body n], "int_parsing"]]])
+        expect(BUILT).to be_empty
+        expect(post("/order/5?page=3", JSON.generate(n: 2), token)).to eq([200, { "v" => [5, 2, "t"] }])
+        expect(BUILT).to eq([[:pager, 3], :user])
+      end
+
+      it "asks a scheme once for a request, also one that only a dependency takes" do
+        expect(post("/order/5", JSON.generate(n: 2), token).first).to eq(200)
+        expect(post("/order/x", JSON.generate(n: 2), token).first).to eq(422)
+        expect(post("/order/5", JSON.generate(n: 2)).first).to eq(401)
+        expect(ASKED).to eq(%i[bearer bearer bearer])
       end
     end
 

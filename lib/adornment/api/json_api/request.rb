@@ -57,7 +57,7 @@ module Adornment
         def validate(input)
           reader = Reading.new(input, @lenient, @casing)
           values, place = reader.primary(@model)
-          return failure(reader.issues) unless reader.issues.empty?
+          return failure(reader.issues.uniq) unless reader.issues.empty? # a resource linked twice fails once
 
           result = @reader.validate(values)
           return API::Schema::Result.new(value: result, issues: ModelAdapter::NO_ISSUES) unless result.instance_of?(Model::Failure)
@@ -113,9 +113,72 @@ module Adornment
 
         def failure(issues) = API::Schema::Result.new(value: nil, issues: issues.freeze)
 
+        # The included resources of one document, found by what a resource identifier names and,
+        # for a lenient document, by type. A resource without an id has no name: no identifier
+        # finds it. Of two with one type and id the first is the one found, and the second is in
+        # {#duplicates}: the specification allows one resource object for a type and id.
+        class Included
+          NONE = [].freeze
+          private_constant :NONE
+
+          # What is wrong with a resource in {#duplicates}.
+          TWICE = "Input should include a resource once: an earlier one has this type and id"
+
+          # @return [Array<Integer>] where the resources are whose type and id an earlier one has: the
+          #   first repeat of each, so a resource sent a thousand times is one entry
+          attr_reader :duplicates
+
+          # @param items [Array<Hash>]
+          # @param by_type [Boolean] whether {#of_type} is asked
+          def initialize(items, by_type:)
+            @items = items
+            @by_identity = {} # type => { id => index }
+            @by_type = {} # type => [index]
+            @duplicates = NONE
+            items.each_with_index do |item, index|
+              type = item["type"]
+              (@by_type[type] ||= []) << index if by_type
+              id = item["id"]
+              next if id.nil?
+
+              ids = (@by_identity[type] ||= {})
+              (first = ids[id = id.to_s]) ? repeated(first, index) : ids[id] = index
+            end
+          end
+
+          # @return [Integer]
+          def size = @items.size
+
+          # @return [Hash] the resource object at `index`
+          def [](index) = @items[index]
+
+          # @return [Hash{Symbol => Object}] the type and id of the resource at `index`
+          def named(index) = { type: @items[index]["type"], id: @items[index]["id"] }
+
+          # @return [Integer, nil] where the resource of this type and id is
+          def index(type, id) = id.nil? ? nil : @by_identity[type]&.[](id.to_s)
+
+          # @return [Array<Integer>] where the resources of this type are
+          def of_type(type) = @by_type.fetch(type, NONE)
+
+          private
+
+          def repeated(first, index)
+            return if (@repeated ||= {}).key?(first)
+
+            @repeated[first] = true
+            @duplicates = [] if @duplicates.equal?(NONE)
+            @duplicates << index
+          end
+        end
+
         # One document being read: its values as the resource class takes them (String keys), and
         # where each was.
         class Reading
+          # The value and the place of a resource that was not read.
+          NOTHING = [nil, nil].freeze
+          private_constant :NOTHING
+
           # @return [Array<Schema::Issue>] what is wrong with the document itself
           attr_reader :issues
 
@@ -133,9 +196,15 @@ module Adornment
             data = @document["data"]
             return wrong("model_attributes_type", ModelAdapter::MODEL_MESSAGE, [:data], data) unless data.is_a?(Hash)
 
-            @included = included
-            check_type(JSONAPI.definition(model, @casing).type, data) unless @lenient
-            resource(model, data, [:data], [])
+            @included = Included.new(included, by_type: @lenient)
+            @limit = Limits::RESOURCES + (Limits::RESOURCES_PER_INCLUDED * @included.size)
+            @read = 0
+            @max_depth = {}.compare_by_identity
+            unless @lenient
+              check_type(JSONAPI.definition(model, @casing).type, data)
+              @included.duplicates.each { |index| wrong("duplicate_resource", Included::TWICE, [:included, index], nil, @included.named(index)) }
+            end
+            catch(:too_many) { resource(model, data, [:data], [], 0) }
           end
 
           private
@@ -172,21 +241,24 @@ module Adornment
           end
 
           # @param open [Array<Integer>] the included resources being read (a cycle ends with an id)
-          # @return [Array(Hash, Place)]
-          def resource(model, object, base, open)
+          # @param depth [Integer] how many resources this one is inside
+          # @return [Array(Hash, Place), nil] nil when it is nested deeper than its class allows
+          def resource(model, object, base, open, depth)
+            count
             definition = JSONAPI.definition(model, @casing)
-            attributes = member(object, "attributes", base)
+            values = member(object, "attributes", base).except(*definition.relationships.map(&:key))
             links = member(object, "relationships", base)
             id = definition.keys.fetch(definition.id)
-            values = attributes.except(*definition.relationships.map(&:key))
             in_attributes = definition.id_attribute? && values.key?(id)
             unless in_attributes
               values.delete(id)
               values[id] = object["id"] if object.key?("id")
             end
+            return too_deep(model, values, base) if depth > max_depth(model)
+
             related = {}
             definition.relationships.each do |relationship|
-              found, places = relationship(relationship, links, base, open)
+              found, places = relationship(relationship, links, base, open, depth)
               next if places.nil?
 
               values[relationship.key] = found
@@ -194,6 +266,27 @@ module Adornment
             end
             [values, Place.new(id: in_attributes ? [*base, :attributes, id.to_sym] : [*base, :id], attributes: [*base, :attributes],
                                members: base, related: related)]
+          end
+
+          # Every resource read counts, once for each chain of relationships that leads to it.
+          def count
+            return if (@read += 1) <= @limit
+
+            wrong("too_many_resources", "Input should take at most #{@limit} resource reads: a resource is read once " \
+                                        "for every chain of relationships that leads to it", [:included], nil, { max_resources: @limit })
+            throw :too_many
+          end
+
+          # A model reports the same for input nested deeper than its `max_depth`: reading stops here,
+          # where the model would.
+          # @return [Float, Integer] infinity for a class that cannot nest inside itself
+          def max_depth(model)
+            @max_depth[model] ||= model.schema[:recursive] ? model.schema[:config].fetch(:max_depth) : Float::INFINITY
+          end
+
+          def too_deep(model, values, base)
+            ctx = { max_depth: max_depth(model) }
+            wrong("depth_exceeded", format(Model::Messages::TEXT.fetch(:depth_exceeded), ctx), [*base, :attributes], values, ctx)
           end
 
           # @return [Hash] the object's member (empty when it is not sent)
@@ -208,12 +301,11 @@ module Adornment
 
           # @return [Array(Object, Object), nil] the related values and their places; nil when the
           #   document has nothing for the relationship
-          def relationship(relationship, links, base, open)
+          def relationship(relationship, links, base, open, depth)
             path = [*base, :relationships, relationship.key.to_sym]
             if @lenient && relationship.many
-              type = JSONAPI.definition(relationship.target, @casing).type
-              indexes = @included.each_index.select { |index| @included[index]["type"] == type && !open.include?(index) }
-              return indexes.map { |index| at(relationship.target, index, open) }.transpose unless indexes.empty?
+              indexes = @included.of_type(JSONAPI.definition(relationship.target, @casing).type) - open
+              return indexes.map { |index| at(relationship.target, index, open, depth) || NOTHING }.transpose unless indexes.empty?
             end
             return nil unless links.key?(relationship.key)
 
@@ -223,15 +315,15 @@ module Adornment
 
             data = object["data"]
             path = [*path, :data]
-            return linked(relationship.target, data, path, open) unless relationship.many
+            return linked(relationship.target, data, path, open, depth) unless relationship.many
             return wrong("list_type", "Input should be a valid list", path, data) unless data.is_a?(Array)
 
-            pairs = data.each_with_index.map { |identifier, index| linked(relationship.target, identifier, [*path, index], open) }
-            pairs.empty? ? [[], []] : pairs.map { |pair| pair || [nil, nil] }.transpose
+            pairs = data.each_with_index.map { |identifier, index| linked(relationship.target, identifier, [*path, index], open, depth) }
+            pairs.empty? ? [[], []] : pairs.map { |pair| pair || NOTHING }.transpose
           end
 
           # The resource a resource identifier names.
-          def linked(target, identifier, path, open)
+          def linked(target, identifier, path, open, depth)
             return [nil, path] if identifier.nil?
             return wrong("model_attributes_type", ModelAdapter::MODEL_MESSAGE, path, identifier) unless identifier.is_a?(Hash)
 
@@ -240,13 +332,13 @@ module Adornment
               return wrong("literal_error", "Input should be '#{type}'", [*path, :type], identifier["type"], { expected: "'#{type}'" })
             end
 
-            index = @included.index { |item| item["type"] == type && item["id"].to_s == identifier["id"].to_s }
-            return at(target, index, open) if index && !open.include?(index)
+            index = @included.index(type, identifier["id"])
+            return at(target, index, open, depth) if index && !open.include?(index)
 
-            resource(target, identifier.slice("id"), path, open)
+            resource(target, identifier.slice("id"), path, open, depth + 1)
           end
 
-          def at(target, index, open) = resource(target, @included[index], [:included, index], [*open, index])
+          def at(target, index, open, depth) = resource(target, @included[index], [:included, index], [*open, index], depth + 1)
         end
       end
     end

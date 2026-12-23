@@ -12,15 +12,18 @@ module Adornment
       # Builder key => how its value is checked (the problem, or nil).
       RULES = {
         info: lambda do |v|
-          next if v.is_a?(Hash) && v[:title].is_a?(String) && v[:version].is_a?(String) && (v.keys - INFO_KEYS).empty?
+          next if v.is_a?(Hash) && v[:title].is_a?(String) && v[:version].is_a?(String) && (v.keys - INFO_KEYS).empty? &&
+                  v.each_value.all? { |text| text.nil? || text.is_a?(String) }
 
           optional = (INFO_KEYS - %i[title version]).map { |k| "#{k}:" }.join(", ")
-          "must be a Hash with title: and version: Strings (and optionally #{optional})"
+          "must be a Hash with title: and version: Strings (and optionally #{optional}, Strings too)"
         end,
         servers: lambda do |v|
-          next if v.is_a?(Array) && v.all? { |s| s.is_a?(Hash) && s[:url].is_a?(String) && (s.keys - %i[url description]).empty? }
+          next if v.is_a?(Array) && v.all? do |s|
+            s.is_a?(Hash) && s[:url].is_a?(String) && (s[:description].nil? || s[:description].is_a?(String)) && (s.keys - %i[url description]).empty?
+          end
 
-          "must be an Array of { url:, description: } Hashes"
+          "must be an Array of { url:, description: } Hashes of Strings"
         end,
         tag_docs: lambda do |v|
           "must be a Hash of tag name => description Strings" unless v.is_a?(Hash) && v.all? { |k, d| k.is_a?(String) && d.is_a?(String) }

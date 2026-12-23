@@ -15,7 +15,7 @@ module Shop
     Output ItemPageResponse, headers: { "X-Request-ID" => String }
     Params filters: Query[ItemFiltersRequest],
            tags: Query[List[String], alias: "tag", default: [], max_items: 5],
-           page: Query[Integer, default: 1, ge: 1],
+           page: Query[Integer, default: 1, ge: 1, le: 100_000],
            per_page: Query[Integer, default: 20, ge: 1, le: 100],
            request_id: Header[Optional[String], default: nil, alias: "X-Request-ID", max_length: 64],
            currency: Cookie[String, default: "USD", in: CurrencyConverter::RATES.keys],
