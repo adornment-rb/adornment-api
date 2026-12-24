@@ -8,17 +8,17 @@ module Shop
                                      raises: [UnauthorizedError, ForbiddenError]]
 
     Put "/read-only"
-    Operation summary: "Turn read-only mode on or off", description: 'While on, writes answer 503. Body: {"enabled": true}.'
-    Output nil, status: 204
-    Params enabled: Body[Boolean, embed: true]
+    Operation summary: "Turn read-only mode on or off", description: "While on, writes answer 503."
+    Output nil, status: 204, description: "Switched"
+    Params enabled: Body[Boolean, embed: true, examples: [true]] # {"enabled": true}
     def read_only(enabled:)
       Store.instance.read_only = enabled
       nil
     end
 
     Get "/reports"
-    Operation summary: "Reported items", description: "Oldest first."
-    Output [ReportResponse]
+    Operation summary: "Reported items"
+    Output [ReportResponse], description: "Every report, oldest first"
     Params reports: Dep[ReportRepository]
     def reports(reports:) = reports.all
 

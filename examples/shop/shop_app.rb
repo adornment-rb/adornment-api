@@ -9,6 +9,13 @@ module Shop
     dependencies: [ReadOnlyMode],           # before every operation
     validators: [NoBlank],                  # checks of the app's own, after the parameters' own
     error_handlers: [PaymentErrorHandlers], # exceptions whose mapping needs logic
+    # /docs: a box that filters the operations by tag, Execute without "Try it out" first, and how long each
+    # request took. Not `persist_authorization:`, which would keep Google's client secret in the browser.
+    swagger_ui_parameters: { filter: true, try_it_out_enabled: true, display_request_duration: true },
+    # The client Swagger UI signs in at Google as, when the shop has one. PKCE: the code Google
+    # redirects back with is of no use to anyone who did not start the sign-in.
+    swagger_ui_init_oauth: GOOGLE_CLIENT_ID && { client_id: GOOGLE_CLIENT_ID, scopes: Schemes::GOOGLE_SCOPES.keys,
+                                                 use_pkce_with_authorization_code_grant: true },
     # operationIds for client generators: "items_index", "orders_create", ...
     generate_unique_id: -> (route) { "#{route.tags.last.downcase}_#{route.name}" }
   ]

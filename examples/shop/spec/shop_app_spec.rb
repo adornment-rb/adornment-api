@@ -17,6 +17,47 @@ RSpec.describe Shop::ShopApp do
     expect(ids.uniq.size).to eq(ids.size)
   end
 
+  # A new model or error says what it is too.
+  it "describes every model and every error of its own" do
+    schemas = openapi.dig("components", "schemas")
+    models = schemas.select { |name, _| name.start_with?("Shop.") && !name.end_with?("Document") }
+    expect(models.reject { |_, schema| schema["description"] }.keys).to eq([])
+    errors = Shop.constants.map { |name| Shop.const_get(name) }.select { |each| each.is_a?(Class) && each < Adornment::API::HTTPError }
+    expect(errors.reject(&:description)).to eq([])
+  end
+
+  it "says what a response is, and lists the errors that share a status" do
+    responses = openapi.dig("paths", "/catalog/items/{id}", "put", "responses")
+    expect(responses["200"]["description"]).to eq("The item, replaced")
+    expect(responses["409"]["description"].lines(chomp: true))
+      .to eq(["- `taken`: A name, email address, slug or SKU is in use already", "- `id_mismatch`: `data.id` is not the id the URL names"])
+  end
+
+  it "gives each filter of the search its field's description" do
+    q = openapi.dig("paths", "/items", "get", "parameters").find { |parameter| parameter["name"] == "q" }
+    expect(q["description"]).to eq("Part of the name, in any case")
+  end
+
+  # `examples:` are not checked against the type: a request made of the documented ones must pass.
+  it "gives examples that make a valid request" do
+    { "/auth/login" => 200, "/users" => 201, "/items" => 201, "/orders" => 201, "/categories" => 201 }.each do |path, expected|
+      sign_in unless path == "/auth/login"
+      schema = openapi.dig("paths", path, "post", "requestBody", "content", "application/json", "schema")
+      post_json(path, example_of(schema))
+      expect([path, status, body]).to match([path, expected, anything])
+    end
+  end
+
+  # What a reader of the document would send: a field's first example, else its default, else its own fields'.
+  def example_of(schema)
+    return schema["examples"].first if schema.key?("examples")
+    return schema["default"] if schema.key?("default")
+    return example_of(openapi.dig(*schema["$ref"].delete_prefix("#/").split("/"))) if schema.key?("$ref")
+    return [example_of(schema["items"])] if schema["type"] == "array"
+
+    schema.fetch("properties").transform_values { |property| example_of(property) }
+  end
+
   it "documents every way to sign in, with the scopes each operation needs" do
     expect(openapi.dig("paths", "/orders", "get", "security"))
       .to contain_exactly({ "APIKeyCookie" => ["orders"] }, { "OAuth2PasswordBearer" => ["orders"] }, { "APIKeyHeader" => ["orders"] })

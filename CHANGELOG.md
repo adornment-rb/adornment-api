@@ -1,5 +1,103 @@
 # Changelog
 
+## 0.1.4 (2026-12-24)
+
+An error's settings go in brackets, an error format of your own is a small class, and the OpenAPI
+document has the descriptions of models, fields, responses and errors. Security has mutual TLS, a form
+for the OAuth2 authorization code grant, sign-in from Swagger UI and `x-` fields on every scheme, and
+refuses credentials it took before: another scheme than the one an `HTTPBase` names, and a NUL byte.
+
+Two changes break an app that uses them: `Output OneOf[A, B]` is `Output AnyOf[A, B]`, and `status 404`
+in the body of an error class is `HTTPError[status: 404]`. The other entries marked "Changed", and the
+new errors at boot, can need a change too.
+
+- Needs adornment-model 0.2.2 or later (it was 0.2.0).
+- `App[swagger_ui_parameters:]`: Swagger UI's own settings that are plain data, in snake_case
+  (`persist_authorization:`, `with_credentials:`, `doc_expansion:`, `filter:`, `try_it_out_enabled:`
+  and fifteen more; the README lists them). Another key or a value of another type is an
+  `ArgumentError`.
+- `App[swagger_ui_init_oauth:]`: the OAuth2 client Swagger UI signs in as (`client_id:`, `scopes:`,
+  `use_pkce_with_authorization_code_grant:` and Swagger UI's other `initOAuth` settings, in
+  snake_case). With an `OAuth2AuthorizationCodeBearer` scheme that names a provider's pages, the
+  Authorize button at `/docs` signs you in at Google or another provider.
+  The shop example signs in at Google with `POST /auth/google`, which trades Google's token for the
+  shop's session.
+- `Security::OAuth2AuthorizationCodeRequestForm`: a dependency class that reads the token request
+  of the OAuth2 authorization code grant (`grant_type`, `code`, `redirect_uri`, `client_id`,
+  `client_secret` and PKCE `code_verifier`). `grant_type` must be `authorization_code`, and a
+  `code_verifier` that is sent is 43 to 128 unreserved characters. Checking the code and the
+  verifier stays with the application.
+- Changed: `Output OneOf[A, B]` is `Output AnyOf[A, B]`. The body fits one of the schemas or more,
+  and the document has said `anyOf` since 0.1.3. `AnyOf` is adornment-model's own
+  (`Adornment::API::AnyOf` is `Adornment::Model::AnyOf`), so an output and a model field say it the
+  same way. `OneOf` is removed: an endpoint that says it raises `NameError` when its class loads.
+  A keyword in it (`AnyOf[A, B, in: [...]]`) is a boot error.
+- Changed: an error's `status`, `headers`, `code` and `title` are given in brackets, as an app's and an
+  endpoint's settings are: `class NotFoundError < Adornment::API::HTTPError[status: 404]; end`. The lines
+  `status 404`, `headers ...`, `code ...` and `title ...` in the class body are gone: one is an
+  `ArgumentError` ("given 1, expected 0") when the class loads. `from` stays in the body. A subclass sets
+  them again the same way (`NotFoundError[status: 410]`). `HTTPError.headers_spec` is `HTTPError.headers`.
+- An error class may override each of them, for all its errors (`def self.title = ...`, with `super`) or
+  for one (`def title = ...`). What a class method returns is checked when the app is built. A `code` or
+  `title` of an error's own is documented as text (the document gave the class's, which the body did not
+  fit), and strict mode warns of a status of its own.
+- `Output ..., description:` and `HTTPError[..., description:]`: what the OpenAPI document says of the
+  response, instead of the status's reason phrase. When several errors share a status and one of them is
+  described, it is a list of them by code; an `Output` and the errors of one status are both described.
+- What a model's fields say of themselves is where OpenAPI looks for it (adornment-model has `title:`,
+  `description:`, `examples:` and `deprecated:` on a `Field`, and `Adornment::Model[description:]`, since 0.2.2):
+  a query, header or cookie model's `description` and `deprecated` are on each parameter; a JSON:API
+  resource, its id and its relationships have theirs, as its attributes did; a form that one model is has
+  the model's description. The description of a `Body[...]` is on the request body too, not in its schema
+  alone.
+  The shop example describes its models, fields, responses and errors this way.
+- `Adornment::API::ErrorRenderer`, the base class of an error format. A subclass says what one
+  error answers with (`body(error, context)`) and gives the JSON Schema of that answer
+  (`schema(error_class, fields)`: a Hash, or a model class); the class does the rest of a
+  renderer: status and headers, the JSON text, the 500 of a failed rendering, the components of
+  the OpenAPI document and the app's casing. `App[error_renderer: ApiErrors.new]`; an example is
+  in the README ("Your own format").
+- The built-in renderers, `:default` and `:json_api`, are subclasses of it. What they answer and
+  what they document is unchanged. Changed for a subclass of one of them: their private `body`
+  takes the context too (`body(error, context)`), and `with_casing` copies the renderer instead
+  of building a new one, so a subclass keeps its own settings.
+- `Security::MutualTLS`: OpenAPI's fifth scheme type, `mutualTLS`. `env:` names the Rack env key the
+  server puts the client's certificate under (`"puma.peercert"`); a request without one is a 401.
+- `extra:` on every security scheme: its own `x-` fields in the OpenAPI document, such as
+  `x-amazon-apigateway-authorizer`.
+- Changed: `Security::HTTPBase` takes only the `scheme:` it names, in any case. It gave the action the
+  credentials of any `Authorization` scheme; another one is a 401 now (`nil` with `auto_error: false`),
+  as `HTTPBearer` and `HTTPDigest` do. To take several schemes, make one for each, with
+  `auto_error: false`: an operation that requires two `Authorization` schemes can never be satisfied. A
+  `scheme:` that is not one word (`"My Token"`) could match no request, and is an `ArgumentError`.
+- Fixed: an API key in a header or a cookie, Basic credentials and a token with a NUL byte were taken as
+  they were, where a parameter refuses one. They are a 401 now, like a key in the query was.
+- Fixed: an error's field with a `key:` of its own (also in a model it holds) was sent under its Ruby name
+  in an app without `casing:`, while the document had the key. It is sent under the key now, and
+  `HTTPError#meta` has it. The keys `code` and `message` replaced the error's own under a `casing:`: a
+  field that has one is a boot error.
+- Fixed: an error whose detail is text in the binary encoding was a 500; it is written as UTF-8. An
+  exception nothing maps, with a message in the binary encoding, UTF-16 or Latin-1, raised `NoMethodError`
+  out of the app while it was logged; it is logged, and answered with a 500.
+- Fixed: `raise OutOfStock.new(sku: "A-1"), "text"` ignored the text. It is the detail now.
+- Fixed: an `HTTPError` without a status was sent with none (`HTTP/1.1 0` from Puma). It is a 500, with a
+  line in the log.
+- Fixed: an error with a status that never has a body (204, 304) was sent with a content type and
+  documented with a body.
+- New errors at boot, where a declaration had no effect or failed on a request: an `ExceptionHandler` that
+  returns an error without a status or with a header of an unknown type; `from` and `ExceptionHandler` for
+  what no mapping ever answers (an `HTTPError`, `ResponseValidationError`, `SystemExit`, a class that is
+  not an exception).
+- An exception the app answers with a 500 itself is in `env["rack.exception"]`, where the middleware of
+  Sentry, Honeybadger and Rollbar looks for one; they saw none before. An `HTTPError` that is raised and
+  an exception that is mapped are not there.
+- An `ExceptionHandler` method may raise its declared error; it had to return it, and a raised one was a 500.
+- Changed: strict mode warns of a subclass of a declared error, which the document does not list. It is
+  answered as before; name it in `Raises` to document it.
+- `docs/errors.md`: a guide to declaring, raising, handling and rendering errors, and to a format of your own.
+- `docs/security.md` is a guide with a runnable example of every scheme, option and combination, and a
+  table of OpenAPI's fields. The specs run it.
+
 ## 0.1.3 (2026-12-23)
 
 Outputs are read by adornment-model, requests and responses are bounded and checked more

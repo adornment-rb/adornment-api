@@ -63,9 +63,16 @@ module SecuritySchemesSpec
           [-> (t) { t.auth("Bearer x") }, [:error, "Digest"]]
         ],
         -> { S::HTTPBase.new(scheme: "custom") } => [
-          # HTTPBase does not check the scheme
-          [-> (t) { t.auth("Other v") }, S::HTTPAuthorizationCredentials.new(scheme: "Other", credentials: "v")],
+          [-> (t) { t.auth("Custom v") }, S::HTTPAuthorizationCredentials.new(scheme: "Custom", credentials: "v")],
+          [-> (t) { t.auth("custom a=1, b=2") }, S::HTTPAuthorizationCredentials.new(scheme: "custom", credentials: "a=1, b=2")],
+          [-> (t) { t.auth("Bearer v") }, [:error, "Custom"]], # wrong scheme
+          [-> (t) { t.auth("Customs v") }, [:error, "Custom"]],
+          [-> (t) { t.auth("Custom") }, [:error, "Custom"]], # no credentials
           [{}, [:error, "Custom"]]
+        ],
+        -> { S::HTTPBase.new(scheme: "Token", auto_error: false) } => [
+          [-> (t) { t.auth("TOKEN v") }, S::HTTPAuthorizationCredentials.new(scheme: "TOKEN", credentials: "v")],
+          [-> (t) { t.auth("Bearer v") }, nil]
         ],
         -> { S::HTTPBase.new(scheme: "x-token") } => [[{}, [:error, "X-Token"]]], # Python's str.title()
         -> { S::OAuth2PasswordBearer.new(token_url: "/token") } => [
@@ -85,7 +92,21 @@ module SecuritySchemesSpec
           [-> (t) { t.auth("Bearer id") }, "Bearer id"],
           [{}, [:error, "Bearer"]]
         ],
-        -> { S::OpenIdConnect.new(open_id_connect_url: "https://id.example.com", auto_error: false) } => [[{}, nil]]
+        -> { S::OpenIdConnect.new(open_id_connect_url: "https://id.example.com", auto_error: false) } => [[{}, nil]],
+        -> { S::MutualTLS.new(env: "puma.peercert") } => [
+          [{ "puma.peercert" => :certificate }, :certificate], # the server's own object, as it is
+          [{ "SSL_CLIENT_CERT" => "pem" }, [:error, "MutualTLS"]],
+          [{}, [:error, "MutualTLS"]]
+        ],
+        -> { S::MutualTLS.new(env: "SSL_CLIENT_CERT") } => [
+          [{ "SSL_CLIENT_CERT" => "pem" }, "pem"],
+          [{ "SSL_CLIENT_CERT" => "" }, [:error, "MutualTLS"]] # WEBrick, when the client sent none
+        ],
+        -> { S::MutualTLS.new(env: "HTTP_X_CLIENT_CERT", auto_error: false) } => [
+          [{ "HTTP_X_CLIENT_CERT" => "caf\xC3\xA9".b }, "caf\u00E9"],
+          [{ "HTTP_X_CLIENT_CERT" => "\xFF".b }, nil],
+          [{}, nil]
+        ]
       }
 
       cases.each_with_index do |(build_scheme, examples), i|
@@ -102,11 +123,26 @@ module SecuritySchemesSpec
         end
       end
 
+      it "takes no credential with a NUL byte, wherever it is read" do
+        missing = {
+          S::APIKeyHeader.new(name: "X-Key") => { "HTTP_X_KEY" => "a\0b" },
+          S::APIKeyQuery.new(name: "key") => { "QUERY_STRING" => "key=a%00b" },
+          S::APIKeyCookie.new(name: "session") => { "HTTP_COOKIE" => "session=a%00b" },
+          S::HTTPBasic.new => auth(basic("ann:se\0cret")),
+          S::HTTPBearer.new => auth("Bearer a\0b"),
+          S::HTTPBase.new(scheme: "custom") => auth("Custom a\0b"),
+          S::OAuth2PasswordBearer.new(token_url: "/token") => auth("Bearer a\0b"),
+          S::OpenIdConnect.new(open_id_connect_url: "https://id.example.com") => auth("Bearer a\0b"),
+          S::MutualTLS.new(env: "HTTP_X_CLIENT_CERT") => { "HTTP_X_CLIENT_CERT" => "a\0b" }
+        }
+        expect(missing.to_h { |scheme, env| [scheme.scheme_name, extract(scheme, env)] })
+          .to eq(missing.keys.to_h { |scheme| [scheme.scheme_name, [:error, scheme.challenge]] })
+      end
+
       it "refuses a challenge that is not one line, when the scheme is made and when an action raises one" do
         expect { S::HTTPBasic.new(realm: "shop\r\nSet-Cookie: a=1") }
           .to raise_error(ArgumentError, "HTTPBasic.new: the WWW-Authenticate challenge must not hold a line break or a NUL, " \
                                          'got "Basic realm=\"shop\r\nSet-Cookie: a=1\""')
-        expect { S::HTTPBase.new(scheme: "x\ny") }.to raise_error(ArgumentError, /HTTPBase.new: the WWW-Authenticate challenge must not hold a line break/)
         app = build(endpoint do
           Get "/me"
           Output nil, status: 204
@@ -158,7 +194,11 @@ module SecuritySchemesSpec
         expect { S::OAuth2.new(flows: { implicit: { authorization_url: "/a", token_url: "/t" } }) }
           .to raise_error(ArgumentError, /flows: implicit: takes authorization_url:, refresh_url:, scopes:/)
         expect { S::OpenIdConnect.new(open_id_connect_url: nil) }.to raise_error(ArgumentError, /open_id_connect_url: must be a non-empty String/)
-        expect { S::HTTPBase.new(scheme: "") }.to raise_error(ArgumentError, /HTTPBase.new scheme:/)
+        ["", "Token ", "My Token", "x\ny", "Token\n", :token, nil].each do |name| # no request could match these
+          expect { S::HTTPBase.new(scheme: name) }
+            .to raise_error(ArgumentError, "HTTPBase.new scheme: must be one word, such as \"Token\", got #{name.inspect}")
+        end
+        expect { S::MutualTLS.new(env: nil) }.to raise_error(ArgumentError, "MutualTLS.new env: must be a non-empty String, got nil")
         scheme = S::APIKeyHeader.new(name: "X-Key")
         expect([scheme.frozen?, scheme.openapi.frozen?, scheme.scheme_name, scheme.inspect])
           .to eq([true, true, "APIKeyHeader", "#<Adornment::API::Security::APIKeyHeader APIKeyHeader>"])

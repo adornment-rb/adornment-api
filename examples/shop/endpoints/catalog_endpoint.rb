@@ -15,14 +15,19 @@ module Shop
     # Every Output and Body below names it.
     CASING = :kebab
 
+    # What the request documents hold: the description of both bodies.
+    ITEM_DOCUMENT = "The attributes are in `data.attributes`. The category, brand and accessories exist already: " \
+                    "`data.relationships` links them by type and id. The variants are new: each is linked under an id " \
+                    "of your choosing and sent whole in `included`."
+
     Get "/items"
     Operation summary: "List items (JSON:API)",
-              description: "A page of items (`page[number]`, `page[size]`), described by the document's meta. " \
-                           "Reviews are loaded only when included (`?include=reviews.author`); their count and " \
+              description: "Reviews are loaded only when included (`?include=reviews.author`); their count and " \
                            "average rating are in each item's meta either way."
-    Output JSONAPI[[CatalogItemResponse], meta: CatalogPageMetaResponse], selection: true, casing: CASING
-    Params number: Query[Integer, alias: "page[number]", default: 1, ge: 1, le: 100_000],
-           size: Query[Integer, alias: "page[size]", default: 20, ge: 1, le: 100],
+    Output JSONAPI[[CatalogItemResponse], meta: CatalogPageMetaResponse], selection: true, casing: CASING,
+                                                                          description: "A page of items; the document's meta says which"
+    Params number: Query[Integer, alias: "page[number]", default: 1, ge: 1, le: 100_000, description: "The page"],
+           size: Query[Integer, alias: "page[size]", default: 20, ge: 1, le: 100, description: "How many items a page has"],
            items: Dep[ItemRepository], presenter: Dep[CatalogPresenter], request: Request
     def index(number:, size:, items:, presenter:, request:)
       # nil without include/fields; reviews are loaded only when included
@@ -44,8 +49,8 @@ module Shop
     end
 
     Get "/brands"
-    Operation summary: "List brands (JSON:API)", description: "What an item's brand relationship may link to."
-    Output JSONAPI[[CatalogBrandResponse]], casing: CASING
+    Operation summary: "List brands (JSON:API)"
+    Output JSONAPI[[CatalogBrandResponse]], casing: CASING, description: "What an item's brand relationship may link to, by name"
     Params brands: Dep[BrandRepository]
     def list_brands(brands:)
       brands.all.map(&:to_h) # a short list: no meta declared, none written
@@ -53,15 +58,11 @@ module Shop
 
     Post "/items"
     Operation summary: "Sell an item (JSON:API)",
-              description: "Attributes in `data.attributes` (`dimensions` is an object). The category, brand and accessories " \
-                           "(other items sold with this one) exist already: `data.relationships` links them by type and id " \
-                           "(404 for one that does not exist). The variants are new: each is linked under an id of the " \
-                           "client's choosing and sent whole in `included`. A repeated `Idempotency-Key` answers with the " \
-                           "item the first request created, and creates no other. `include` and `fields[TYPE]` shape the " \
-                           "answer as on GET."
-    Output JSONAPI[CatalogItemResponse], status: 201, headers: { "Location" => String }, selection: true, casing: CASING
+              description: "A repeated `Idempotency-Key` creates no other item. `include` and `fields[TYPE]` shape the answer as on GET."
+    Output JSONAPI[CatalogItemResponse], status: 201, headers: { "Location" => String }, selection: true, casing: CASING,
+                                         description: "The item, created by this request or by the first one with its `Idempotency-Key`"
     Raises [NotFoundError, ConflictError]
-    Params item: Body[JSONAPI[CatalogItemRequest], casing: CASING],
+    Params item: Body[JSONAPI[CatalogItemRequest], casing: CASING, description: ITEM_DOCUMENT],
            idempotency_key: Header[Optional[String], default: nil, alias: "Idempotency-Key", min_length: 8, max_length: 64,
                                                      description: "Retries with the same key create the item once."],
            items: Dep[ItemRepository], relationships: Dep[CatalogRelationships], presenter: Dep[CatalogPresenter],
@@ -75,12 +76,12 @@ module Shop
     Put "/items/{id}"
     Operation summary: "Replace an item (JSON:API)",
               description: "Every attribute and relationship is replaced: what the document leaves out takes its " \
-                           "default (no stock, no tags, no category, brand, accessories or variants). `data.id` must be the item's " \
-                           "id (409 otherwise); an item is not its own accessory (422). Owner or admin."
-    Output JSONAPI[CatalogItemResponse], selection: true, casing: CASING
+                           "default (no stock, no tags, no category, brand, accessories or variants). Owner or admin."
+    Output JSONAPI[CatalogItemResponse], selection: true, casing: CASING, description: "The item, replaced"
     Raises [NotFoundError, ForbiddenError, ConflictError, IdMismatchError, InvalidRelationshipError]
-    Params id: Path[Integer, ge: 1], item: Body[JSONAPI[ReplaceCatalogItemRequest], casing: CASING], items: Dep[ItemRepository],
-           relationships: Dep[CatalogRelationships], presenter: Dep[CatalogPresenter], current: Security[RequireUser, scopes: ["items"]]
+    Params id: Path[Integer, ge: 1], item: Body[JSONAPI[ReplaceCatalogItemRequest], casing: CASING, description: ITEM_DOCUMENT],
+           items: Dep[ItemRepository], relationships: Dep[CatalogRelationships], presenter: Dep[CatalogPresenter],
+           current: Security[RequireUser, scopes: ["items"]]
     def replace(id:, item:, items:, relationships:, presenter:, current:)
       raise IdMismatchError.new.with_detail("data.id is #{item.id}, the URL names item #{id}").at(:item, :id) unless item.id == id.to_s
 

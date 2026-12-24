@@ -56,8 +56,8 @@ module RequestSpec
       expect(errors.string).to include("NameError", "request")
     end
 
-    it "exposes only OneOf, Redirect, JSONAPI, the parameter annotations, the model types and UploadFile as constants to endpoint classes" do
-      expect(R::Endpoint.constants).to contain_exactly(:OneOf, :Redirect, :JSONAPI, :Path, :Query, :Header, :Cookie, :Body, :Form, :Upload, :Request,
+    it "exposes only AnyOf, Redirect, JSONAPI, the parameter annotations, the model types and UploadFile as constants to endpoint classes" do
+      expect(R::Endpoint.constants).to contain_exactly(:AnyOf, :Redirect, :JSONAPI, :Path, :Query, :Header, :Cookie, :Body, :Form, :Upload, :Request,
                                                        :Response, :Dep, :UploadFile, :Security, :SecurityScopes, :Boolean, :Optional, :List, :Any)
       expect(R::Parameters.constants).to contain_exactly(:Path, :Query, :Header, :Cookie, :Body, :Form, :Upload,
                                                          :Request, :Response, :Dep, :UploadFile, :Security, :SecurityScopes, :Boolean, :Optional, :List,

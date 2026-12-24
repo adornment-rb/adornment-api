@@ -2,7 +2,7 @@
 
 module Shop
   class CatalogVariantResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "A colour and size an item comes in."]
     include Adornment::API::JSONAPI::Resource[type: "variants"]
 
     Field Integer
@@ -14,10 +14,10 @@ module Shop
     Field Optional[String]
     attr_reader :size
 
-    Field Integer
+    Field Integer, description: "How many are left"
     attr_reader :stock
 
-    Field Float # its own price, else the item's
+    Field Float, description: "In USD: its own price, or the item's"
     attr_reader :price
   end
 end

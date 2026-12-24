@@ -5,14 +5,14 @@ module Shop
     include Adornment::API::Endpoint[prefix: "/categories", tags: ["Categories"]]
 
     Get "/"
-    Operation summary: "List categories", description: "All of them, by name; `parent_id` says where each belongs."
-    Output [CategoryResponse]
+    Operation summary: "List categories"
+    Output [CategoryResponse], description: "All of them, by name"
     Params categories: Dep[CategoryRepository]
     def index(categories:) = categories.all
 
     Get "/tree"
-    Operation summary: "The category tree", description: "Top-level categories with their subcategories, recursively."
-    Output [CategoryTreeResponse]
+    Operation summary: "The category tree"
+    Output [CategoryTreeResponse], description: "The top-level categories, by name"
     Params categories: Dep[CategoryRepository]
     def tree(categories:) = categories.tree
 
@@ -25,7 +25,7 @@ module Shop
 
     Post "/"
     Operation summary: "Create categories", description: "A category with its subcategories, at any depth. Admins only."
-    Output CategoryTreeResponse, status: 201, headers: { "Location" => String }
+    Output CategoryTreeResponse, status: 201, headers: { "Location" => String }, description: "The category, with the subcategories created with it"
     Raises ConflictError
     Params category: Body[CreateCategoryRequest], categories: Dep[CategoryRepository], _admin: Dep[RequireAdmin],
            response: Response

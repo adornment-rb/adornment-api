@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Loaded by openapi_spec: every routing, metadata and output feature (Phase 2) for the OpenAPI
-# snapshot: Endpoint[prefix:, tags:, raises:], Route, Operation, repeatable Output with OneOf, nil,
+# snapshot: Endpoint[prefix:, tags:, raises:], Route, Operation, repeatable Output with AnyOf, nil,
 # File and Redirect, App[info:, servers:, tag_docs:], and mount at:/tags:.
 module OperationsFixture
   class ReportOut
@@ -41,9 +41,7 @@ module OperationsFixture
     attr_reader :barks
   end
 
-  class GoneError < Adornment::API::HTTPError
-    status 410
-  end
+  class GoneError < Adornment::API::HTTPError[status: 410]; end
 
   class ReportsEndpoint
     include Adornment::API::Endpoint[prefix: "/reports", tags: ["Reports"], raises: [GoneError]]
@@ -86,7 +84,7 @@ module OperationsFixture
     include Adornment::API::Endpoint[prefix: "/pets"]
 
     Get "/{name}"
-    Output OneOf[CatOut, DogOut]
+    Output AnyOf[CatOut, DogOut]
     Params name: Path[String]
     def show(name:) = { kind: "cat", meows: 1 }
   end

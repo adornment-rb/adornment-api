@@ -39,11 +39,7 @@ module Adornment
       # scheme's `WWW-Authenticate` challenge. Implicitly declared (like 422): it never needs `Raises`.
       #
       #   raise NotAuthenticated, "Bearer"
-      class NotAuthenticated < HTTPError
-        status 401
-        title "Not authenticated"
-        headers "WWW-Authenticate" => String
-
+      class NotAuthenticated < HTTPError[status: 401, title: "Not authenticated", headers: { "WWW-Authenticate" => String }]
         # @param challenge [String] the `WWW-Authenticate` challenge
         def self.exception(challenge = nil) = new.with_headers("WWW-Authenticate" => challenge)
 
@@ -58,8 +54,16 @@ module Adornment
         # a key of `components.securitySchemes`
         optional_name: -> (v) { "must be a non-empty String or nil" unless v.nil? || (v.is_a?(String) && !v.empty?) },
         boolean: -> (v) { "must be true or false" unless [true, false].include?(v) },
+        # the name of an Authorization scheme (a token of RFC 9110): with a space in it, no request could match
+        auth_scheme: -> (v) { "must be one word, such as \"Token\"" unless v.is_a?(String) && v.match?(/\A[\w!#$%&'*+.^`|~-]+\z/) },
         scopes: lambda do |v|
           "must be a Hash of scope name => description Strings" unless v.is_a?(Hash) && v.all? { |k, d| k.is_a?(String) && d.is_a?(String) }
+        end,
+        # Specification Extensions: every other field of a scheme has a keyword of its own
+        extensions: lambda do |v|
+          next if v.is_a?(Hash) && v.keys.all? { |k| k.to_s.start_with?("x-") } && Model::JSONSchema.json_value?(v)
+
+          "must be a Hash of fields that start with x- (plain data)"
         end,
         scope_list: -> (v) { "must be an Array of Strings" unless v.is_a?(Array) && v.all?(String) },
         flows: -> (v) { "must be a Hash of OAuth2 flows (#{FLOWS.keys.join(', ')})" unless v.is_a?(Hash) && (v.keys - FLOWS.keys).empty? }

@@ -4,7 +4,8 @@ module Adornment
   module API
     module Runtime
       # The pages an app serves besides its operations: the OpenAPI document (`openapi_url:`),
-      # Swagger UI (`docs_url:`) and Swagger UI's OAuth2 redirect page
+      # Swagger UI (`docs_url:`, with the settings of `swagger_ui_parameters:`, signing in as the
+      # OAuth2 client of `swagger_ui_init_oauth:`) and Swagger UI's OAuth2 redirect page
       # (`swagger_ui_oauth2_redirect_url:`). Each answers GET and HEAD, with or without a trailing /.
       # @api private
       module Docs
@@ -35,7 +36,7 @@ module Adornment
           <body>
             <div id="swagger-ui"></div>
             <script #{asset.call('src', 'swagger-ui-bundle.js')}></script>
-            <script>window.ui = SwaggerUIBundle(Object.assign(%<options>s, { oauth2RedirectUrl: %<redirect>s }));</script>
+            <script>window.ui = SwaggerUIBundle(Object.assign(%<options>s, { oauth2RedirectUrl: %<redirect>s }));%<init_oauth>s</script>
           </body>
           </html>
         HTML
@@ -63,7 +64,7 @@ module Adornment
             pages = { config.openapi_url => openapi_page(document, fixed_servers: !config.servers.nil?) }
             if config.docs_url
               redirect = config.swagger_ui_oauth2_redirect_url
-              pages[config.docs_url] = docs_page(config.openapi_url, redirect, title)
+              pages[config.docs_url] = docs_page(config, title)
               pages[redirect] = -> (_env) { [200, { "content-type" => HTML_TYPE }, [OAUTH2_REDIRECT_HTML]] } if redirect
             end
             pages.flat_map { |path, handler| [[path, handler], ["#{path}/", handler]] }.to_h.freeze
@@ -102,14 +103,20 @@ module Adornment
             end
           end
 
-          def docs_page(openapi_url, redirect, title)
+          def docs_page(config, title)
             title = ::Rack::Utils.escape_html(title.to_s)
+            redirect = config.swagger_ui_oauth2_redirect_url
+            settings = config.swagger_ui_settings
+            # The OAuth2 client Swagger UI signs in as.
+            init_oauth = config.init_oauth
+            init_oauth &&= " window.ui.initOAuth(#{JSON.generate(init_oauth, script_safe: true)});"
             lambda do |env|
               script = env[::Rack::SCRIPT_NAME]
-              options = JSON.generate({ url: "#{script}#{openapi_url}", dom_id: "#swagger-ui" }, script_safe: true)
+              # The page's own settings last: no setting of the app replaces them.
+              options = JSON.generate({ **settings, "url" => "#{script}#{config.openapi_url}", "dom_id" => "#swagger-ui" }, script_safe: true)
               # Swagger UI needs an absolute redirect URL on the page's own origin.
               redirect_js = redirect ? "window.location.origin + #{JSON.generate("#{script}#{redirect}", script_safe: true)}" : "undefined"
-              html = format(DOCS_HTML, title: title, options: options, redirect: redirect_js)
+              html = format(DOCS_HTML, title: title, options: options, redirect: redirect_js, init_oauth: init_oauth)
               [200, { "content-type" => HTML_TYPE }, [html]]
             end
           end

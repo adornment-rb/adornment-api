@@ -26,14 +26,31 @@ module Shop
 
     # @return [User, nil] the user with these credentials
     def authenticate(email, password)
-      user = @store.users.values.find { |each| each.email.casecmp?(email) }
-      user if user && Rack::Utils.secure_compare(user.password_digest, Store.digest(password))
+      user = find_by_email(email)
+      # No digest: an account from Google's sign-in, which has no password to sign in with.
+      user if user&.password_digest && Rack::Utils.secure_compare(user.password_digest, Store.digest(password))
+    end
+
+    # @return [User, nil]
+    def find_by_email(email) = @store.users.values.find { |each| each.email.casecmp?(email) }
+
+    # The account of an email address an identity provider has verified: the user who has it, or
+    # a new customer without a password.
+    # @return [User]
+    def find_or_register_verified(email)
+      @store.synchronize do
+        find_by_email(email) || begin
+          id = @store.next_id(:users)
+          @store.users[id] = User.new(id: id, email: email, name: email[/\A[^@]+/], password_digest: nil, role: "customer",
+                                      api_key: nil, addresses: {})
+        end
+      end
     end
 
     # @raise [DuplicateValue] when the email is taken
     def register(email:, name:, password:)
       @store.synchronize do
-        raise DuplicateValue, email if @store.users.values.any? { |each| each.email.casecmp?(email) }
+        raise DuplicateValue, email if find_by_email(email)
 
         id = @store.next_id(:users)
         @store.users[id] = User.new(id: id, email: email, name: name, password_digest: Store.digest(password), role: "customer",

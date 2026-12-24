@@ -1,9 +1,8 @@
 # frozen_string_literal: true
 
 module Shop
-  # A user, as everyone else sees it.
   class PublicUserResponse
-    include Adornment::Model[extra: :forbid]
+    include Adornment::Model[extra: :forbid, description: "A user, as everyone else sees them."]
 
     Field Integer
     attr_reader :id

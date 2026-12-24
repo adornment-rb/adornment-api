@@ -2,25 +2,19 @@
 
 RSpec.describe "Raises and HTTPError" do
   before do
-    stub_const("NotFoundError", Class.new(R::HTTPError) { status 404 })
-    stub_const("GoneError", Class.new(NotFoundError) { status 410 })
-    stub_const("ConflictError", Class.new(R::HTTPError) do
-      status 409
-      code "taken"
-
+    stub_const("NotFoundError", Class.new(R::HTTPError[status: 404]))
+    stub_const("GoneError", Class.new(NotFoundError[status: 410]))
+    stub_const("ConflictError", Class.new(R::HTTPError[status: 409, code: "taken"]) do
       Field(String)
       attr_reader :value
     end)
-    stub_const("RateLimitedError", Class.new(R::HTTPError) do
-      status 429
-      headers "Retry-After" => Integer
-    end)
-    stub_const("TeapotError", Class.new(R::HTTPError) { status 418 })
+    stub_const("RateLimitedError", Class.new(R::HTTPError[status: 429, headers: { "Retry-After" => Integer }]))
+    stub_const("TeapotError", Class.new(R::HTTPError[status: 418]))
   end
 
   let(:ok) { Models.build(ok: R::Boolean) }
 
-  def app_for(strict: false, raises: [NotFoundError, ConflictError, RateLimitedError], &body)
+  def app_for(strict: false, raises: [NotFoundError, ConflictError, RateLimitedError], **config, &body)
     out = ok
     errors = raises
     klass = endpoint do
@@ -29,18 +23,18 @@ RSpec.describe "Raises and HTTPError" do
       Raises(errors)
       define_method(:x, &body)
     end
-    build(klass, strict: strict)
+    build(klass, strict: strict, **config)
   end
 
-  it "configures status, headers, code and title with inherited class macros" do
+  it "configures status, headers, code and title in brackets, inherited" do
     expect([NotFoundError.status, GoneError.status, ConflictError.status]).to eq([404, 410, 409])
-    expect(RateLimitedError.headers_spec).to eq("Retry-After" => Integer)
+    expect(RateLimitedError.headers).to eq("Retry-After" => Integer)
     expect([NotFoundError.code, GoneError.code, ConflictError.code]).to eq(%w[not_found gone taken])
     expect([NotFoundError.title, GoneError.title]).to eq(["Not Found", "Gone"])
-    titled = Class.new(NotFoundError) { title "No such item" }
+    titled = Class.new(NotFoundError[title: "No such item"])
     expect([titled.title, Class.new(titled).title]).to eq(["No such item", "No such item"])
-    expect { Class.new(R::HTTPError) { status 99 } }.to raise_error(ArgumentError, /100..599/)
-    expect { Class.new(R::HTTPError) { code "" } }.to raise_error(ArgumentError, /code must be a non-empty String/)
+    expect { R::HTTPError[status: 99] }.to raise_error(ArgumentError, /100..599/)
+    expect { R::HTTPError[code: ""] }.to raise_error(ArgumentError, /code: must be a non-empty String/)
   end
 
   it "answers a declared error with the standard body" do
@@ -84,6 +78,51 @@ RSpec.describe "Raises and HTTPError" do
     expect(warned.string).to include("warning: TestEndpoint#x raised TeapotError, which is not declared in Raises")
   end
 
+  it "warns in strict mode of a subclass of a declared error, which the document does not list" do
+    app = app_for(strict: true) { raise GoneError }
+    warned = StringIO.new
+    expect(request(app, :get, "/x", env: { "rack.errors" => warned }).status).to eq(410)
+    expect(warned.string).to eq("adornment-api: warning: TestEndpoint#x raised GoneError, which the document does not list: Raises names its superclass NotFoundError\n")
+    expect(app.openapi.dig("paths", "/x", "get", "responses").keys).not_to include("410")
+
+    [[app_for { raise GoneError }, 410], [app_for(strict: true) { raise NotFoundError }, 404], # not strict; the class itself
+     [app_for(strict: true, raises: [NotFoundError, GoneError]) { raise GoneError }, 410]].each do |quiet, status|
+      errors = StringIO.new
+      expect([request(quiet, :get, "/x", env: { "rack.errors" => errors }).status, errors.string]).to eq([status, ""])
+    end
+  end
+
+  describe "env[\"rack.exception\"], where a middleware finds what the app answered with a 500" do
+    # The status, and what a middleware around `app` finds after the call.
+    def tracked(app)
+      found = nil
+      around = -> (env) { app.call(env).tap { found = env["rack.exception"] } }
+      [request(around, :get, "/x", env: { "rack.errors" => StringIO.new }).status, found]
+    end
+
+    it "is an exception nothing maps, a wrong return value, an error that cannot be sent" do
+      broken = Class.new(R::ErrorRenderer) do
+        def body(error, _context) = error.code == "internal_server_error" ? {} : raise(KeyError, "no template")
+        def schema(_error_class, _fields) = { type: "object" }
+      end
+      stub_const("NoStatus", Class.new(R::HTTPError))
+      { app_for { raise IOError, "boom" } => [IOError, "boom"], app_for { raise NotImplementedError, "later" } => [NotImplementedError, "later"],
+        app_for { { ok: "maybe" } } => [R::ResponseValidationError, /ok/], app_for { raise RateLimitedError } => [R::ResponseValidationError, /Retry-After/i],
+        app_for { raise NoStatus } => [R::ResponseValidationError, /has no status/] }.each do |app, (error, message)|
+        status, found = tracked(app)
+        expect([status, found]).to match([500, an_instance_of(error).and(have_attributes(message: message, backtrace: be_an(Array)))])
+      end
+      app = nil # the router's errors are rendered when the app is built, where a failure is logged too
+      expect { app = app_for(error_renderer: broken.new) { raise NotFoundError } }.to output(/KeyError: no template/).to_stderr
+      expect(tracked(app)).to match([500, an_instance_of(KeyError)])
+    end
+
+    it "is not set by an answer the action chose, or by a success" do
+      { app_for { { ok: true } } => 200, app_for { raise NotFoundError } => 404, app_for { raise R::InternalError } => 500,
+        app_for { raise TeapotError } => 418 }.each { |app, status| expect(tracked(app)).to eq([status, nil]) }
+    end
+  end
+
   it "answers other exceptions with 500, and re-raises them in strict mode" do
     errors = StringIO.new
     response = request(app_for { raise "boom" }, :get, "/x", env: { "rack.errors" => errors })
@@ -124,12 +163,64 @@ RSpec.describe "Raises and HTTPError" do
     expect(trace).to all(start_with("  "))
   end
 
+  describe "text that is not UTF-8" do
+    texts = { "caf\u00E9 as bytes" => "caf\u00E9".b, "bytes that are no text" => "caf\xE9".b, "a broken UTF-8 String" => "caf\xE9",
+              "Latin-1" => "caf\u00E9".encode("ISO-8859-1"), "UTF-16" => "caf\u00E9".encode("UTF-16LE") }
+    shown = -> (name) { name.start_with?("bytes that", "a broken") ? "caf\uFFFD" : "caf\u00E9" }
+
+    it "is written in an error's body, in both formats" do
+      texts.each do |name, text|
+        %i[default json_api].each do |format|
+          errors = StringIO.new
+          response = request(app_for(error_renderer: format) { raise NotFoundError, text }, :get, "/x", env: { "rack.errors" => errors })
+          body = body_of(response)
+          expect([name, response.status, body["message"] || body.dig("errors", 0, "detail"), errors.string]).to eq([name, 404, shown.call(name), ""])
+        end
+      end
+    end
+
+    it "is logged of an exception nothing maps, which is answered with a 500" do
+      texts.each do |name, text|
+        errors = StringIO.new
+        response = request(app_for { raise text }, :get, "/x", env: { "rack.errors" => errors })
+        expect([name, response.status, errors.string.lines.first]).to eq([name, 500, "adornment-api: TestEndpoint#x: RuntimeError: #{shown.call(name)}\n"])
+      end
+    end
+  end
+
+  it "answers an error without a status with a 500, and says so in the log" do
+    stub_const("NoStatus", Class.new(R::HTTPError))
+    errors = StringIO.new
+    response = request(app_for { raise NoStatus }, :get, "/x", env: { "rack.errors" => errors })
+    expect([response.status, body_of(response)["code"]]).to eq([500, "internal_server_error"])
+    expect(errors.string).to include("TestEndpoint#x raised NoStatus, which has no status")
+  end
+
+  it "sends and documents no body for a status that never has one, whatever the format" do
+    stub_const("NotModified", Class.new(R::HTTPError[status: 304, headers: { "ETag" => String }]))
+    stub_const("Emptied", Class.new(R::HTTPError[status: 204]))
+    %i[default json_api].each do |format|
+      { NotModified => { "ETag" => "\"1\"" }, Emptied => {} }.each do |error, headers|
+        app = app_for(raises: [error], error_renderer: format) { raise error.new.with_headers(headers) }
+        response = Rack::MockRequest.new(Rack::Lint.new(app)).get("/x")
+        expect([response.status, response.body, response.headers.to_h]).to eq([error.status, "", headers.transform_keys(&:downcase)])
+        documented = app.openapi.dig("paths", "/x", "get", "responses", error.status.to_s)
+        expect([documented.key?("content"), documented.fetch("headers", {}).keys]).to eq([false, headers.keys])
+      end
+    end
+    both = build(endpoint do # an Output and an error of the same status
+      Get "/x"
+      Output nil, status: 304
+      Raises NotModified
+      def x = nil
+    end)
+    expect(both.openapi.dig("paths", "/x", "get", "responses", "304")).not_to include("content")
+  end
+
   it "answers a foreign exception mapped with from (and its subclasses)" do
     stub_const("PaymentGatewayDown", Class.new(StandardError))
     stub_const("GatewayTimeout", Class.new(PaymentGatewayDown))
-    stub_const("GatewayDownError", Class.new(R::HTTPError) do
-      status 503
-      code "gateway_down"
+    stub_const("GatewayDownError", Class.new(R::HTTPError[status: 503, code: "gateway_down"]) do
       from PaymentGatewayDown
     end)
     out = Models.build(v: ANY)

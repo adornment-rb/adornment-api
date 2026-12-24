@@ -13,7 +13,7 @@ module Adornment
 
       # @return [Module] the exception class it handles
       attr_reader :exception
-      # @return [Class, Array<Class>] the HTTPError class(es) the method returns
+      # @return [Class, Array<Class>] the HTTPError class(es) the method returns (or raises)
       attr_reader :returns
 
       def initialize(exception, returns)
@@ -28,6 +28,9 @@ module Adornment
       def validate(site)
         raise ArgumentError, "ExceptionHandler goes in a class that includes Adornment::API::ErrorHandlers" unless site.owner.include?(ErrorHandlers)
         raise ArgumentError, "ExceptionHandler takes an exception class first, got #{exception.inspect}" unless exception.is_a?(Module)
+
+        problem = ErrorSettings.mapping_problem(exception)
+        raise ArgumentError, "ExceptionHandler: #{problem}" if problem
 
         others = return_types.reject { |type| type.is_a?(Class) && type < HTTPError }
         if return_types.empty? || !others.empty?

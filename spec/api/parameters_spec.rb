@@ -427,7 +427,7 @@ module ParametersSpec
 
       it "keeps the default, description, examples and extra keywords next to the $ref; a default makes the body optional" do
         expect(body_doc("post")).to eq(
-          "required" => false,
+          "description" => "An item", "required" => false,
           "content" => { "application/json" => { "schema" => {
             "$ref" => "#/components/schemas/ItemIn", "description" => "An item", "examples" => [{ "name" => "Lamp", "price" => 2.0 }],
             "x-kind" => "item", "default" => { "name" => "Book", "price" => 1.5, "tags" => nil }
@@ -437,9 +437,8 @@ module ParametersSpec
       end
 
       it "gives each parameter its own metadata and leaves the shared component alone" do
-        expect(body_doc("put")).to eq("required" => true, "content" => { "application/json" => { "schema" => {
-                                        "$ref" => "#/components/schemas/ItemIn", "description" => "Replacement"
-                                      } } })
+        schema = { "$ref" => "#/components/schemas/ItemIn", "description" => "Replacement" }
+        expect(body_doc("put")).to eq("description" => "Replacement", "required" => true, "content" => { "application/json" => { "schema" => schema } })
         component = doc.dig("components", "schemas", "ItemIn")
         expect(component.keys).not_to include("description", "default", "examples", "x-kind")
         expect(component["title"]).to eq("ItemIn")

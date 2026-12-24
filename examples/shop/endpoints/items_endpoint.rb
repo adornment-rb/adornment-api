@@ -9,16 +9,15 @@ module Shop
     IMAGE_TYPES = %w[image/png image/jpeg image/webp].freeze
 
     Get "/"
-    Operation summary: "Search items",
-              description: "Filters, tags (`?tag=a&tag=b`: items with all of them), sorting and pages. Prices are in " \
-                           "the `currency` cookie's currency. The X-Request-ID header is echoed (or generated)."
-    Output ItemPageResponse, headers: { "X-Request-ID" => String }
+    Operation summary: "Search items", description: "Filters, sorting and pages."
+    Output ItemPageResponse, headers: { "X-Request-ID" => String }, description: "A page of the items that match; none is no error"
     Params filters: Query[ItemFiltersRequest],
-           tags: Query[List[String], alias: "tag", default: [], max_items: 5],
+           tags: Query[List[String], alias: "tag", default: [], max_items: 5, description: "Items with all of these: `?tag=a&tag=b`"],
            page: Query[Integer, default: 1, ge: 1, le: 100_000],
            per_page: Query[Integer, default: 20, ge: 1, le: 100],
-           request_id: Header[Optional[String], default: nil, alias: "X-Request-ID", max_length: 64],
-           currency: Cookie[String, default: "USD", in: CurrencyConverter::RATES.keys],
+           request_id: Header[Optional[String], default: nil, alias: "X-Request-ID", max_length: 64,
+                                                description: "Sent back in the response; one is made up without it"],
+           currency: Cookie[String, default: "USD", in: CurrencyConverter::RATES.keys, description: "What prices are shown in"],
            items: Dep[ItemRepository], converter: Dep[CurrencyConverter], response: Response
     def index(filters:, tags:, page:, per_page:, request_id:, currency:, items:, converter:, response:)
       response.headers["X-Request-ID"] = request_id || SecureRandom.uuid
@@ -29,7 +28,7 @@ module Shop
 
     Get "/export.csv"
     Operation summary: "Export the catalogue as CSV"
-    Output File, type: "text/csv"
+    Output File, type: "text/csv", description: "A line of column names, then a line for each item"
     Params items: Dep[ItemRepository]
     def export(items:)
       rows = items.all.map { |item| [item.id, item.name, item.price, item.stock].join(",") }
@@ -37,10 +36,9 @@ module Shop
     end
 
     Get "/{id}"
-    Operation summary: "Show an item",
-              description: "With an ETag: send it back in If-None-Match and an unchanged item answers 304, without a body."
-    Output ItemResponse, headers: { "ETag" => String }
-    Output nil, status: 304, headers: { "ETag" => String }
+    Operation summary: "Show an item"
+    Output ItemResponse, headers: { "ETag" => String }, description: "The item. Send its `ETag` in `If-None-Match` the next time."
+    Output nil, status: 304, headers: { "ETag" => String }, description: "The item is as it was when you got this `ETag`"
     Raises NotFoundError
     Params id: Path[Integer, ge: 1], if_none_match: Header[List[String], alias: "If-None-Match", default: []],
            items: Dep[ItemRepository], response: Response
@@ -56,7 +54,7 @@ module Shop
 
     Get "/{id}/permalink"
     Operation summary: "Redirect to an item", deprecated: true
-    Output Redirect, status: 301
+    Output Redirect, status: 301, description: "To `/items/{id}`"
     Params id: Path[Integer, ge: 1]
     def permalink(id:) = "/items/#{id}"
 
@@ -75,8 +73,8 @@ module Shop
     end
 
     Patch "/{id}"
-    Operation summary: "Change an item", description: "Only the fields sent change. Owner or admin."
-    Output ItemResponse
+    Operation summary: "Change an item", description: "Owner or admin."
+    Output ItemResponse, description: "The item, changed"
     Raises [NotFoundError, ForbiddenError, ConflictError]
     Params id: Path[Integer, ge: 1], changes: Body[UpdateItemRequest], items: Dep[ItemRepository],
            categories: Dep[CategoryRepository], current: Security[RequireUser, scopes: ["items"]]
@@ -88,7 +86,7 @@ module Shop
 
     Delete "/{id}"
     Operation summary: "Remove an item", description: "Owner or admin."
-    Output nil, status: 204
+    Output nil, status: 204, description: "Removed"
     Raises [NotFoundError, ForbiddenError]
     Params id: Path[Integer, ge: 1], items: Dep[ItemRepository], current: Security[RequireUser, scopes: ["items"]]
     def destroy(id:, items:, current:)
@@ -97,10 +95,10 @@ module Shop
     end
 
     Put "/{id}/image"
-    Operation summary: "Upload an item's image", description: "PNG, JPEG or WebP, as multipart/form-data. Owner or admin."
-    Output ImageResponse
+    Operation summary: "Upload an item's image", description: "PNG, JPEG or WebP. Owner or admin."
+    Output ImageResponse, description: "The image; it replaces the one before"
     Raises [NotFoundError, ForbiddenError, UnsupportedImageError]
-    Params id: Path[Integer, ge: 1], image: Upload, alt: Form[Optional[String], default: nil, max_length: 200],
+    Params id: Path[Integer, ge: 1], image: Upload, alt: Form[Optional[String], default: nil, max_length: 200, description: "What it shows"],
            items: Dep[ItemRepository], current: Security[RequireUser, scopes: ["items"]]
     def upload_image(id:, image:, alt:, items:, current:)
       item = editable(items, id, current.user)

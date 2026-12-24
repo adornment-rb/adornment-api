@@ -34,6 +34,8 @@ module Adornment
         openapi_url: url,
         docs_url: url,
         swagger_ui_oauth2_redirect_url: url,
+        swagger_ui_init_oauth: SwaggerUI.rule("Swagger UI's initOAuth settings", SwaggerUI::INIT_OAUTH),
+        swagger_ui_parameters: SwaggerUI.rule("Swagger UI settings", SwaggerUI::PARAMETERS),
         dependencies: BuilderOptions::DEPENDENCIES,
         generate_unique_id: -> (v) { "must respond to call(route) (see Adornment::API::RouteInfo)" unless v.respond_to?(:call) },
         validators: lambda do |v|
@@ -56,7 +58,12 @@ module Adornment
       # The configuration given to `App[...]`. `strict:` defaults to RACK_ENV=test; `lint:`
       # (adornment-core's bare-constant lint, which parses the endpoint sources) to `strict`;
       # `generate_unique_id:` to {API.generate_unique_id};
-      # `swagger_ui_oauth2_redirect_url:` to "/docs/oauth2-redirect"; `dependencies:`
+      # `swagger_ui_oauth2_redirect_url:` to "/docs/oauth2-redirect"; `swagger_ui_init_oauth:` (the
+      # OAuth2 client Swagger UI signs in as: `client_id:`, `scopes:`,
+      # `use_pkce_with_authorization_code_grant:` and Swagger UI's other `initOAuth` settings in
+      # snake_case) to none; `swagger_ui_parameters:` (how Swagger UI shows the document and sends
+      # requests: `persist_authorization:`, `doc_expansion:`, `with_credentials:` and the others of
+      # {SwaggerUI::PARAMETERS}) to none; `dependencies:`
       # (built first, before endpoint and operation dependencies) to none; `validators:`
       # (validation plugins, see {Validation}) to none; `error_handlers:` (the
       # {ErrorHandlers} classes whose `ExceptionHandler`s the app uses) to none; `error_renderer:`
@@ -74,6 +81,12 @@ module Adornment
         # @return [Hash] `info:`, or a title from the app's class name and version "0.1.0"
         def info_for(app_class) = info || { title: app_class.name&.split("::")&.last || "API", version: "0.1.0" }
 
+        # @return [Hash{String => Object}, nil] `swagger_ui_init_oauth:` under Swagger UI's names
+        def init_oauth = swagger_ui_init_oauth && SwaggerUI.named(swagger_ui_init_oauth, SwaggerUI::INIT_OAUTH)
+
+        # @return [Hash{String => Object}] `swagger_ui_parameters:` under Swagger UI's names
+        def swagger_ui_settings = SwaggerUI.named(swagger_ui_parameters || {}, SwaggerUI::PARAMETERS)
+
         # @return [Symbol, nil] the casing `casing:` gives; nil for `:declared`
         def casing_style = Casing.resolve(casing, nil)
 
@@ -86,7 +99,8 @@ module Adornment
 
       DEFAULTS = Config.new(info: nil, servers: nil, tag_docs: {}.freeze, strict: nil, lint: nil, json_api_negotiation: true,
                             openapi_url: "/openapi.json", docs_url: "/docs",
-                            swagger_ui_oauth2_redirect_url: "/docs/oauth2-redirect", dependencies: [].freeze,
+                            swagger_ui_oauth2_redirect_url: "/docs/oauth2-redirect", swagger_ui_init_oauth: nil, swagger_ui_parameters: nil,
+                            dependencies: [].freeze,
                             generate_unique_id: API.method(:generate_unique_id), validators: [].freeze,
                             error_handlers: [].freeze, error_renderer: :default, casing: :declared)
     end

@@ -94,15 +94,9 @@ module CasingSpec
     attr_reader :related_tags
   end
 
-  class Conflict < Adornment::API::HTTPError
-    status 409
-    code "conflict"
-  end
+  class Conflict < Adornment::API::HTTPError[status: 409, code: "conflict"]; end
 
-  class SlowDown < Adornment::API::HTTPError
-    status 429
-    code "slow_down"
-
+  class SlowDown < Adornment::API::HTTPError[status: 429, code: "slow_down"]
     Field Integer
     attr_reader :retry_after
   end

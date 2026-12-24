@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Shared by the security specs: schemes, Security[...], SecurityScopes, dependencies=, the
-# password forms and the OpenAPI they produce.
+# token request forms and the OpenAPI they produce.
 S = R::Security unless defined?(S)
 
 RSpec.shared_context "security" do

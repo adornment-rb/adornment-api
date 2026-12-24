@@ -230,8 +230,8 @@ module SecurityDependenciesSpec
 
     describe "Raises above a dependency's initialize" do
       before do
-        stub_const("Unauthorized", Class.new(R::HTTPError) { status 401 })
-        stub_const("Forbidden", Class.new(R::HTTPError) { status 403 })
+        stub_const("Unauthorized", Class.new(R::HTTPError[status: 401]))
+        stub_const("Forbidden", Class.new(R::HTTPError[status: 403]))
         stub_const("Inner", Class.new do
           include R::Deps[]
 

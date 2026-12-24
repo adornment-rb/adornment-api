@@ -12,7 +12,12 @@ module Adornment
           data.is_a?(Hash) ? Array(data[key]).last : nil # Starlette's query_params.get: the last value
         end,
         cookie: -> (request, key) { request.cookies[key] },
-        authorization: -> (request, _key) { Runtime::Sources.text(request.get_header("HTTP_AUTHORIZATION")) }
+        authorization: -> (request, _key) { Runtime::Sources.text(request.get_header("HTTP_AUTHORIZATION")) },
+        # what the server put in the Rack env: text, or an object of its own (a certificate)
+        env: lambda do |request, key|
+          value = request.env[key]
+          value.is_a?(String) ? Runtime::Sources.text(value) : value
+        end
       }.freeze
 
       MISSING = Object.new.freeze
@@ -23,14 +28,15 @@ module Adornment
         [scheme, param.strip]
       end
       # A value of spaces is no credential, and neither are bytes that are not text (a header may
-      # hold any). Only a value that starts with a space is stripped to find out, so reading a
-      # credential allocates nothing.
+      # hold any) or text with a NUL byte, which no parameter takes either. Only a value that starts
+      # with a space is stripped to find out, so reading a credential allocates nothing.
       blank = lambda do |value|
-        value.nil? || value.empty? || !value.valid_encoding? || (value.start_with?(" ", "\t") && value.strip.empty?)
+        value.nil? || value.empty? || !value.valid_encoding? || value.include?("\0") || (value.start_with?(" ", "\t") && value.strip.empty?)
       end
       basic = lambda do |param, scheme|
         data = param.unpack1("m0").force_encoding(Encoding::UTF_8) # strict: anything that is not Base64 raises
-        raise NotAuthenticated, scheme.challenge unless data.valid_encoding? # RFC 7617: user-id and password are UTF-8
+        # RFC 7617: user-id and password are UTF-8 text
+        raise NotAuthenticated, scheme.challenge if !data.valid_encoding? || data.include?("\0")
 
         username, separator, password = data.partition(":")
         raise NotAuthenticated, scheme.challenge if separator.empty?
@@ -44,13 +50,12 @@ module Adornment
       # Malformed Basic credentials produce HTTP 401 even with `auto_error: false`.
       PARSERS = {
         value: -> (raw, _scheme) { blank.call(raw) ? MISSING : raw },
+        object: -> (raw, _scheme) { raw.nil? || (raw.is_a?(String) && blank.call(raw)) ? MISSING : raw },
         credentials: lambda do |raw, scheme|
           next MISSING if blank.call(raw)
 
           name, credentials = split.call(raw)
-          expected = scheme.expected_scheme
-          next MISSING if name.empty? || credentials.empty?
-          next MISSING if expected && name.downcase != expected
+          next MISSING if credentials.empty? || name.downcase != scheme.expected_scheme
 
           HTTPAuthorizationCredentials.new(scheme: name, credentials: credentials)
         end,
@@ -115,7 +120,7 @@ module Adornment
         # @param read [Symbol] a {READERS} key; `key` is what it reads (header env key, query or cookie name)
         # @param parse [Symbol] a {PARSERS} key
         def configure(label, options, read:, key:, parse:, challenge:, openapi:, expected_scheme: nil)
-          Security.check!(label, options, { scheme_name: :optional_name, description: :optional_string, auto_error: :boolean })
+          Security.check!(label, options, { scheme_name: :optional_name, description: :optional_string, auto_error: :boolean, extra: :extensions })
           @scheme_name = (options[:scheme_name] || self.class.name.split("::").last).dup.freeze
           @description = options[:description]&.dup&.freeze
           @auto_error = options[:auto_error]
@@ -130,7 +135,8 @@ module Adornment
           @challenge = challenge.freeze
           @expected_scheme = expected_scheme
           @claims = %i[query cookie].include?(read) ? [read, key].freeze : nil
-          @openapi = Adornment.immutable_copy({ "type" => openapi.fetch(:type), "description" => @description, **openapi.except(:type) }.compact)
+          fields = { "type" => openapi.fetch(:type), "description" => @description, **openapi.except(:type) }.compact
+          @openapi = Adornment.immutable_copy(fields.merge(options[:extra].transform_keys(&:to_s)))
           freeze
         end
       end

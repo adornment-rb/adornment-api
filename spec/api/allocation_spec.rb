@@ -10,9 +10,7 @@ module AllocationSpec
     attr_reader :ok
   end
 
-  class MissingError < Adornment::API::HTTPError
-    status 404
-  end
+  class MissingError < Adornment::API::HTTPError[status: 404]; end
 
   class ItemOut
     include Adornment::Model[]

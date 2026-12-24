@@ -7,7 +7,7 @@ module Shop
 
     Get "/"
     Operation summary: "Health check", description: "Public."
-    Output HealthResponse
+    Output HealthResponse, description: "The shop is up"
     def show = { status: "ok", version: VERSION }
   end
 end

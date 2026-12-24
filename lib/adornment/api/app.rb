@@ -183,7 +183,7 @@ module Adornment
 
       # @return [Array] a frozen response (status, headers, body) for one of the router's errors
       def prerender(error)
-        status, headers, body = @reporter.render({}.freeze, error, self.class.name || "App")
+        status, headers, body = @reporter.render({}, error, self.class.name || "App")
         [status, headers.freeze, body.freeze].freeze
       end
     end

@@ -3,12 +3,9 @@
 module Adornment
   # The annotation types written above `def`: routes, operation metadata, outputs and raised errors.
   module API
-    # `Output OneOf[A, B]`: the body matches one of the schemas (the first that accepts it).
-    OneOf = Data.define(:schemas) do
-      def self.[](*schemas) = new(schemas: schemas.freeze)
-
-      def inspect = "OneOf[#{schemas.map(&:inspect).join(', ')}]"
-    end
+    # `Output AnyOf[A, B]`: the body fits one of the schemas or more (the first that accepts it
+    # writes it). adornment-model's `AnyOf`, so an output and a model field say it the same way.
+    AnyOf = Model::AnyOf
 
     # `Output Redirect, status: 301`: the action returns the target URL, sent as `Location`.
     module Redirect
@@ -149,10 +146,12 @@ module Adornment
       end
     end
 
-    # `Output Schema, status: 200, headers: {}, type: nil, selection: false`: one response of an
+    # `Output Schema, status: 200, headers: {}, type: nil, selection: false, description: nil`: one response of an
     # action. Repeatable, one per status; the first declares the default status. The schema is a
-    # Model class (or another adapter's schema), `[Schema]`, `OneOf[A, B]`, `nil` (no body), `File`
+    # Model class (or another adapter's schema), `[Schema]`, `AnyOf[A, B]`, `nil` (no body), `File`
     # (with `type:`), `Redirect` or `JSONAPI[...]`.
+    #
+    # `description:` is the response's text in the document (default: the status's reason phrase).
     #
     # `casing: :camel` writes the body's model fields and map keys in a casing ({Casing}),
     # instead of the app's (`App[casing:]`); `casing: :declared` writes the declared names.
@@ -164,15 +163,16 @@ module Adornment
     class Output
       include Adornment::Annotation[repeatable: true]
 
-      attr_reader :schema, :status, :headers, :type, :selection, :casing
+      attr_reader :schema, :status, :headers, :type, :selection, :casing, :description
 
-      def initialize(schema, status: 200, headers: {}, type: nil, selection: false, casing: nil)
+      def initialize(schema, status: 200, headers: {}, type: nil, selection: false, casing: nil, description: nil)
         @schema = schema
         @status = status
         @headers = headers
         @type = type
         @selection = selection
         @casing = casing
+        @description = description
       end
     end
 

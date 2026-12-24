@@ -37,6 +37,10 @@ Everything is under `spec/api/`, with fixtures in `spec/fixtures/`:
 - **Behavior**: routing, parameters (every source, coercion, constraints, uploads and tempfile
   release, declaration checks), dependencies, security (`security/`), outputs, errors and
   renderers, JSON:API, models, dry-rb, schema adapters, builders and the registry's boot errors.
+- **The guides**: `security/guide_spec.rb` runs [security.md](security.md) and `errors_guide_spec.rb` runs
+  [errors.md](errors.md): the Ruby blocks, the `curl` lines against the answers shown, and the JSON against
+  the generated document (`spec/support/guide.rb`). They fail when a scheme, an option, an error setting, a
+  built-in error or a method of an error format has no mention there.
 - **OpenAPI snapshots**: the shop example and the parameter, operation, error and security
   fixtures are compared with stored documents, key order included (`UPDATE_SNAPSHOTS=1` rewrites
   them); the generated documents are validated as OpenAPI 3.1 with json_schemer.
@@ -60,8 +64,8 @@ Everything is under `spec/api/`, with fixtures in `spec/fixtures/`:
   `request_text_spec.rb` that paths, headers and credentials sent as bytes are read as UTF-8.
 - **Example and README**: `shop_example_spec.rb` runs `examples/shop`'s own suite (a spec file per
   endpoint, through its `config.ru`; it fails if an operation has no spec) on this package's
-  bundle; `readme_spec.rb` runs the README's quickstart and compares what it answers with the
-  output the README shows.
+  bundle; `readme_spec.rb` runs the README's quickstart, and the README's error format on that
+  app, and compares what they answer with the output the README shows.
 - **Benchmark apps**: `roda_benchmark_spec.rb` checks that `benchmarks/roda_app.rb` answers like
   the adornment-api request app, so the [benchmark](benchmarks.md) compares equal work.
 
@@ -71,18 +75,18 @@ the package.
 
 ## Latest check
 
-2026-12-23 (version 0.1.3), as CI runs it: only the files git would commit, the released gems
-(adornment-core 0.1.2 and adornment-model 0.2.1 from RubyGems), no lockfile, so the newest
-dependencies (json 3.3.2, Rack 3.2.9 and 2.2.26). Docker images `ruby:3.3` (3.3.14), `ruby:3.4`
-(3.4.13) and `ruby:4.0` (4.0.10), linux/arm64.
+2026-12-24 (version 0.1.4), the jobs CI runs, on only the files git would commit and without a lockfile, so on the
+newest dependencies (adornment-core 0.1.2, json 3.3.2, Rack 3.2.9 and 2.2.26). adornment-model 0.2.2 came from its
+folder: it was not on RubyGems yet. Docker images `ruby:3.3` (3.3.14), `ruby:3.4` (3.4.13) and `ruby:4.0` (4.0.10),
+linux/arm64.
 
 | Run | Result |
 |---|---|
-| `bundle exec rspec` on Ruby 3.3, 3.4 and 4.0, Rack 3 and Rack 2 (`gemfiles/rack2.gemfile`), without and with YJIT | 558 examples, 0 failures each (12 runs); 9 pending on 3.3 and 3.4, which have no allocation baseline |
+| `bundle exec rspec` on Ruby 3.3, 3.4 and 4.0, Rack 3 and Rack 2 (`gemfiles/rack2.gemfile`), without and with YJIT | 641 examples, 0 failures each (12 runs); 9 pending on 3.3 and 3.4, which have no allocation baseline |
+| the same on Ruby 4.0 with the oldest adornment-core the gemspec allows (0.1.0) | 641 examples, 0 failures |
 | `rubocop` and `rbs -I sig -I rbs_stubs validate`, Ruby 4.0 | no offenses; valid |
-| the gem built with `--strict`, installed with `gem install` (core, model and rack from RubyGems), then CI's installed-gem check without Bundler | serves `/ping` and `/docs`; all 139 adornment files load from the installed gems |
-| the same suite locally, CRuby 4.0.5 (arm64-darwin25), Rack 3, on the oldest gems the gemspec allows (adornment-core 0.1.0, adornment-model 0.2.0) | 558 examples, 0 failures |
-| the same specs on the `lib/` of 0.1.0 (control) | 109 failures, all in spec files this version adds or changes |
+| the gem built with `--strict`, installed with `gem install`, then CI's installed-gem check without Bundler | serves `/ping` and `/docs`; all 144 adornment files load from the installed gems |
+| the spec files on the `lib/` of 0.1.3 (control; without the four that load the package their own way) | 29 of 46 files fail: 26 that this version adds or changes, and three that use its fixtures or benchmark apps |
 
 ### Manual checks, 2026-12-21 (CRuby 4.0.5)
 

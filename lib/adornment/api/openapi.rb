@@ -59,13 +59,16 @@ module Adornment
       # (the media types and the security schemes describe them). The action still reads it.
       IGNORED_HEADERS = %w[accept content-type authorization].freeze
 
+      # The description of the response to refused parameters.
+      VALIDATION = "Validation Error"
+
       # What a component key may not hold (OpenAPI: `^[a-zA-Z0-9._-]+$`).
       INVALID_KEY = /[^a-zA-Z0-9._-]/
 
       # @return [String] `name` as a component key
       def self.component_key(name) = name.gsub(INVALID_KEY, "_")
 
-      # The schema of a value that fits one of `schemas` or more: the schemas of an `Output OneOf`,
+      # The schema of a value that fits one of `schemas` or more: the schemas of an `Output AnyOf`,
       # errors that share a status, or an `Output` and an error. Not `oneOf`, which refuses a value
       # that fits two of them (a model with fewer fields takes what one with more writes).
       # @param schemas [Array<Hash>]
@@ -296,9 +299,9 @@ module Adornment
       class Generator
         # Output body class => the method that describes its content (nil: no body).
         CONTENT = {
-          Outputs::SchemaBody => :schema_content, Outputs::ListBody => :list_content, Outputs::OneOfBody => :one_of_content,
+          Outputs::SchemaBody => :schema_content, Outputs::ListBody => :list_content, Outputs::AnyOfBody => :any_of_content,
           Outputs::FileBody => :file_content, Outputs::Empty => nil, Outputs::RedirectBody => nil,
-          Outputs::JSONAPIBody => :json_api_content, Outputs::OneOfDocumentsBody => :one_of_documents_content
+          Outputs::JSONAPIBody => :json_api_content, Outputs::AnyOfDocumentsBody => :any_of_documents_content
         }.freeze
 
         # The type node of a default without one of its own: an upload's, or a whole model's.
@@ -412,7 +415,7 @@ module Adornment
             name = param.kind == :path ? template.param_names.fetch(param.index).name : param.key
             parameter = { "name" => name, "in" => PARAMETER_IN.fetch(param.kind), "required" => param.required,
                           "schema" => decorate(param.json_schema(@components.model_generator), param).except("deprecated") }
-            parameter["description"] = param.options[:description] if param.options.key?(:description)
+            parameter.merge!(said(param))
             parameter["deprecated"] = true if param.options[:deprecated]
             [parameter]
           end
@@ -454,8 +457,9 @@ module Adornment
           properties = schema.fetch("properties", {})
           param.fields.map do |field|
             object = field.nested ? { "style" => "deepObject", "explode" => true } : {}
+            schema = properties.fetch(field.name)
             { "name" => field.wire, "in" => PARAMETER_IN.fetch(param.kind), "required" => required.include?(field.name),
-              **object, "schema" => properties.fetch(field.name) }
+              **object, **schema.slice("description", "deprecated"), "schema" => schema.except("deprecated") }
           end
         end
 
@@ -486,30 +490,10 @@ module Adornment
         # @return [Hash] `{ "default" => ... }`; empty for a value without a JSON form, or with two map
         #   keys that are one in the casing
         def default(param)
-          node, casing = if param.caster.is_a?(Caster) then [param.caster.adapter.node, param.caster.casing]
+          type, casing = if param.caster.is_a?(Caster) then [param.caster.adapter.node, param.caster.casing]
                          else [ANY, param.adapter.is_a?(ModelAdapter) ? param.adapter.casing : nil]
                          end
-          # What `wire` gives has its final names; a Time or Date is still to be written in its format.
-          field = { name: param.name, type: node[:format] ? node : ANY, default: wire(node, param.default, casing) }
-          @components.model_generator(casing).property(field, :input).slice("default")
-        rescue Model::Casing::KeyConflict
-          {}
-        end
-
-        # A value with its model instances as the Hashes a request would send, and map keys too, in `casing`.
-        def wire(node, value, casing)
-          if Model.model?(value.class) then casing ? ModelAdapter.cased(value.class, casing).to_wire(value) : value.to_wire
-          elsif node[:kind] == :list && value.is_a?(Array) then value.map { |item| wire(node[:item], item, casing) }
-          elsif node[:kind] == :map && value.is_a?(Hash) then wire_map(node, value, casing)
-          else value
-          end
-        end
-
-        def wire_map(node, map, casing)
-          written = map.to_h do |key, item|
-            [casing && !key.is_a?(Integer) ? Casing.convert(key, casing) : key, wire(node[:value], item, casing)]
-          end
-          written.size == map.size ? written : raise(Model::Casing::KeyConflict)
+          @components.model_generator(casing).property({ name: param.name, type: type, default: param.default }, :input).slice("default")
         end
 
         # Request body schema: one unembedded Body parameter is the whole body; embedded parameters,
@@ -521,7 +505,7 @@ module Adornment
           first = body.first
           if first.kind == :body && !first.embedded
             schema = decorate(input_schema(handler, first), first)
-            return { "required" => first.required, "content" => { body_type(first) => { "schema" => schema } } }
+            return { **said(first), "required" => first.required, "content" => { body_type(first) => { "schema" => schema } } }
           end
 
           type = first.kind == :body ? JSON_TYPE : FORM_TYPES.fetch(handler.plan.multipart)
@@ -538,10 +522,15 @@ module Adornment
             end
           end
           schema = { "type" => "object", "title" => "Body_#{handler.operation_id}", "properties" => properties }
+          whole = first if body.size == 1 && first.fields # the form is this model
+          schema.merge!(fields_schema(whole).slice("description")) if whole
           schema["required"] = required.uniq unless required.empty?
           ref = @components.add("Body_#{handler.operation_id}", schema)
-          { "required" => !required.empty?, "content" => { type => { "schema" => ref } } }
+          { **(whole ? said(whole) : {}), "required" => !required.empty?, "content" => { type => { "schema" => ref } } }
         end
+
+        # A parameter's `description:`, for the object of the document that stands for it.
+        def said(param) = param.options.slice(:description).transform_keys(&:to_s)
 
         def body_type(param) = param.adapter.is_a?(JSONAPI::RequestAdapter) ? JSONAPI::MEDIA_TYPE : JSON_TYPE
 
@@ -555,31 +544,49 @@ module Adornment
 
         def responses(handler)
           out = handler.output.responses.to_h { |status, body| [status, success(handler, status, body)] }
-          out.merge!(errors(handler)) { |_, declared, error| either(declared, error) }
+          out.merge!(errors(handler)) do |status, declared, error|
+            { "description" => both(handler, status, error["description"]), **either(declared, error) }
+          end
           out.sort.to_h { |status, response| [status.to_s, response] }
+        end
+
+        # What the `Output` and the errors of one status say, where they say more than the status does.
+        def both(handler, status, error)
+          said = [handler.output.descriptions[status], (error unless [reason(status), VALIDATION].include?(error))].compact
+          said.empty? ? reason(status) : said.join("\n\n")
         end
 
         # @return [Hash{Integer => Hash}] the error responses, by status
         def errors(handler)
           declared = handler.errors.each_value.to_h { |spec| [spec.klass, spec.header_spec.headers] }
           implicit_errors(handler).merge(declared).group_by { |klass, _| klass.status }.to_h do |status, entries|
-            refs = entries.map { |klass, _| @renderer.openapi_ref(klass, @components) }.uniq
-            validation = entries.any? { |klass, _| klass <= RequestValidationError }
-            response = { "description" => validation ? "Validation Error" : reason(status),
-                         "content" => { @renderer.content_type => { "schema" => @renderer.openapi_body(refs) } } }
+            response = { "description" => error_text(status, entries.map(&:first)) }
+            unless Outputs.bodiless?(status)
+              refs = entries.map { |klass, _| @renderer.openapi_ref(klass, @components) }.uniq
+              response["content"] = { @renderer.content_type => { "schema" => @renderer.openapi_body(refs) } }
+            end
             headers = error_headers(entries)
             response["headers"] = headers unless headers.empty?
             [status, response]
           end
         end
 
+        # The description of the errors one status answers with: the error's own, or each one's by its
+        # code when there are several (a Markdown list); without one, what the status is called.
+        def error_text(status, classes)
+          return classes.any? { |klass| klass <= RequestValidationError } ? VALIDATION : reason(status) if classes.none?(&:description)
+          return classes.first.description if classes.size == 1
+
+          classes.map { |klass| "- `#{klass.code}`: #{(klass.description || klass.title).gsub("\n", "\n  ")}" }.join("\n")
+        end
+
         # The response of a status that has both an `Output` and errors: either body, by media type,
         # and only the headers of both are certain to be there.
         def either(declared, error)
-          content = declared.fetch("content", {}).merge(error["content"]) do |_, one, other|
+          content = declared.fetch("content", {}).merge(error.fetch("content", {})) do |_, one, other|
             { "schema" => OpenAPI.any_of([one["schema"], other["schema"]]) }
           end
-          response = { "description" => declared["description"], "content" => content }
+          response = content.empty? ? {} : { "content" => content }
           headers = [declared, error].map { |each| each.fetch("headers", {}) }
           names = headers.flat_map(&:keys).uniq.sort
           return response if names.empty?
@@ -591,7 +598,7 @@ module Adornment
         end
 
         def success(handler, status, body)
-          response = { "description" => reason(status) }
+          response = { "description" => handler.output.descriptions.fetch(status) { reason(status) } }
           describe = CONTENT.fetch(body.class)
           response["content"] = send(describe, handler, status, body) if describe
           headers = handler.output.header_specs.fetch(status).headers.values.to_h do |name, type|
@@ -611,7 +618,7 @@ module Adornment
           { body.type => { "schema" => { "type" => "array", "items" => schema_ref(handler, status, body.adapter) } } }
         end
 
-        def one_of_content(handler, status, body)
+        def any_of_content(handler, status, body)
           refs = body.adapters.each_with_index.map { |adapter, i| schema_ref(handler, status, adapter, "_#{i + 1}") }.uniq
           { body.type => { "schema" => OpenAPI.any_of(refs) } }
         end
@@ -623,7 +630,7 @@ module Adornment
           { JSONAPI::MEDIA_TYPE => { "schema" => ref } }
         end
 
-        def one_of_documents_content(handler, status, body)
+        def any_of_documents_content(handler, status, body)
           documents = body.bodies.map { |each| json_api_content(handler, status, each)[JSONAPI::MEDIA_TYPE]["schema"] }
           { JSONAPI::MEDIA_TYPE => { "schema" => OpenAPI.any_of(documents) } }
         end

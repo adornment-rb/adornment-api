@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # Behaviour that once went wrong at the edges between parts: what the framework reads besides the
-# parameters, whole-body locations, reserved component names, OneOf instances, challenges and the
+# parameters, whole-body locations, reserved component names, AnyOf instances, challenges and the
 # docs routes.
 module RegressionsSpec
   QUERY_KEY = Adornment::API::Security::APIKeyQuery.new(name: "api_key")
@@ -100,11 +100,11 @@ module RegressionsSpec
     def count(n:) = { v: n }
 
     Get "/pet"
-    Output OneOf[Cat, Dog]
+    Output AnyOf[Cat, Dog]
     def pet = Dog.new(name: "Rex", bark_volume: 11)
 
     Get "/animal"
-    Output OneOf[Animal, Puppy]
+    Output AnyOf[Animal, Puppy]
     def animal = Puppy.new(name: "Rex", age: 1)
 
     Get "/selected"
@@ -226,7 +226,7 @@ RSpec.describe "Request and document edge cases" do
     expect(schemas.fetch(ref.split("/").last).fetch("properties")).to have_key("reason")
   end
 
-  it "renders an instance of a OneOf member as that member, the closest one for a subclass" do
+  it "renders an instance of an AnyOf member as that member, the closest one for a subclass" do
     expect(body_of(request(app, :get, "/pet"))).to eq("name" => "Rex", "bark_volume" => 11)
     expect(body_of(request(app, :get, "/animal"))).to eq("name" => "Rex", "age" => 1)
   end
@@ -250,8 +250,7 @@ RSpec.describe "Request and document edge cases" do
   it "maps a reloaded error class's exception once, with the reloaded class" do
     define = lambda do |message|
       RegressionsSpec.send(:remove_const, :ReloadedError) if RegressionsSpec.const_defined?(:ReloadedError, false)
-      RegressionsSpec.const_set(:ReloadedError, Class.new(R::HTTPError) do
-        status 409
+      RegressionsSpec.const_set(:ReloadedError, Class.new(R::HTTPError[status: 409]) do
         from(ArgumentError) { |_| { detail: message } }
       end)
     end

@@ -26,11 +26,8 @@ module Adornment
     def self.field_title: (String | Symbol name) -> String
     def self.declared_endpoints: () -> Array[Module]
 
-    # `Output OneOf[A, B]`
-    class OneOf < Data
-      attr_reader schemas: Array[schema]
-      def self.[]: (*schema schemas) -> OneOf
-    end
+    # `Output AnyOf[A, B]`
+    module AnyOf = Adornment::Model::AnyOf
 
     # `Output Redirect, status: 301`
     module Redirect
@@ -107,8 +104,9 @@ module Adornment
       attr_reader type: String?
       attr_reader selection: bool
       attr_reader casing: Casing::style?
+      attr_reader description: String?
       def initialize: (untyped schema, ?status: Integer, ?headers: Hash[String, Class], ?type: String?,
-                     ?selection: bool, ?casing: Casing::style?) -> void
+                     ?selection: bool, ?casing: Casing::style?, ?description: String?) -> void
     end
 
     # Key casing of JSON bodies (`App[casing:]`, `Output ..., casing:`, `Body[..., casing:]`,
@@ -289,6 +287,28 @@ module Adornment
     module ErrorHandlers
     end
 
+    # An error format: a subclass states `body` and `schema`; the class answers the renderer
+    # interface with them (`App[error_renderer: ApiErrors.new]`).
+    class ErrorRenderer
+      attr_reader casing: Symbol?
+      def initialize: (?casing: Symbol?) -> void
+      def with_casing: (Symbol? casing) -> instance
+      def render: (HTTPError error, Headers headers, ?Runtime::ErrorContext? context) -> rack_response
+      def needs_context?: (HTTPError error) -> bool
+      def content_type: () -> String
+      def fallback: () -> rack_response
+      def openapi_ref: (singleton(HTTPError) error_class, untyped components) -> Hash[String, untyped]
+      def openapi_body: (Array[Hash[String, untyped]] refs) -> Hash[String, untyped]
+
+      private
+
+      def body: (HTTPError error, Runtime::ErrorContext? context) -> Hash[Symbol | String, untyped]
+      def schema: (singleton(HTTPError) error_class, Hash[String, untyped]? fields) -> (Hash[Symbol | String, untyped] | Class)
+      def envelope: (Hash[String, untyped] error) -> Hash[Symbol | String, untyped]
+      def fields: (HTTPError error) -> Hash[Symbol, untyped]
+      def fallback_body: () -> Hash[Symbol | String, untyped]
+    end
+
     # The validation plugin protocol.
     module Validation
       class ParameterInfo < Data
@@ -412,7 +432,7 @@ module Adornment
     module Endpoint
       include Parameters
 
-      OneOf: singleton(Adornment::API::OneOf)
+      AnyOf: singleton(Adornment::Model::AnyOf)
       Redirect: singleton(Adornment::API::Redirect)
 
       def self.[]: (?prefix: String, ?tags: Array[String], ?raises: Array[Class],
@@ -464,11 +484,13 @@ module Adornment
 
     # An error an action may raise; also an adornment-model class (its fields are `Field`s).
     class HTTPError < Error
-      def self.status: (?Integer code) -> Integer?
-      def self.headers: (?Hash[String, Class] spec) -> Hash[String, Class]
-      def self.headers_spec: () -> Hash[String, Class]
-      def self.code: (?String value) -> String
-      def self.title: (?String value) -> String
+      def self.[]: (?status: Integer, ?headers: Hash[String, Class], ?code: String, ?title: String,
+                    ?description: String?) -> singleton(HTTPError)
+      def self.status: () -> Integer?
+      def self.headers: () -> Hash[String, Class]
+      def self.code: () -> String
+      def self.title: () -> String
+      def self.description: () -> String?
       def self.from: (Module exception) ?{ (Exception) -> Hash[Symbol, untyped] } -> nil
       def self.exception: (?String? detail) -> instance
       def self.new: (**untyped fields) -> instance
@@ -484,6 +506,7 @@ module Adornment
       def at: (*Symbol | String | Integer path) -> self
       def with_detail: (String text) -> self
       def with_headers: (Hash[String, untyped] values) -> self
+      def exception: (?String? detail) -> self
     end
 
     module Schema
@@ -548,7 +571,8 @@ module Adornment
       end
 
       class APIKey < Scheme
-        def initialize: (name: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+        def initialize: (name: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
       end
 
       class APIKeyHeader < APIKey
@@ -573,39 +597,52 @@ module Adornment
       end
 
       class HTTPBase < Scheme
-        def initialize: (scheme: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+        def initialize: (scheme: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
       end
 
       class HTTPBasic < HTTPBase
         attr_reader realm: String?
-        def initialize: (?realm: String?, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+        def initialize: (?realm: String?, ?scheme_name: String?, ?description: String?, ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
       end
 
       class HTTPBearer < HTTPBase
-        def initialize: (?bearer_format: String?, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+        def initialize: (?bearer_format: String?, ?scheme_name: String?, ?description: String?, ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
       end
 
       class HTTPDigest < HTTPBase
-        def initialize: (?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+        def initialize: (?scheme_name: String?, ?description: String?, ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
       end
 
       class OAuth2 < Scheme
         def initialize: (?flows: Hash[Symbol, Hash[Symbol, untyped]], ?scheme_name: String?, ?description: String?,
-                         ?auto_error: bool) -> void
+                         ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
       end
 
       class OAuth2PasswordBearer < OAuth2
         def initialize: (token_url: String, ?scopes: Hash[String, String], ?refresh_url: String?, ?scheme_name: String?,
-                         ?description: String?, ?auto_error: bool) -> void
+                         ?description: String?, ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
       end
 
       class OAuth2AuthorizationCodeBearer < OAuth2
         def initialize: (authorization_url: String, token_url: String, ?refresh_url: String?, ?scopes: Hash[String, String],
-                         ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+                         ?scheme_name: String?, ?description: String?, ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
       end
 
       class OpenIdConnect < Scheme
-        def initialize: (open_id_connect_url: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool) -> void
+        def initialize: (open_id_connect_url: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
+      end
+
+      class MutualTLS < Scheme
+        def initialize: (env: String, ?scheme_name: String?, ?description: String?, ?auto_error: bool,
+                         ?extra: Hash[String | Symbol, untyped]) -> void
       end
 
       class OAuth2PasswordRequestForm
@@ -622,6 +659,18 @@ module Adornment
 
       class OAuth2PasswordRequestFormStrict < OAuth2PasswordRequestForm
       end
+
+      class OAuth2AuthorizationCodeRequestForm
+        include Deps::Base
+        attr_reader grant_type: String
+        attr_reader code: String
+        attr_reader redirect_uri: String?
+        attr_reader client_id: String?
+        attr_reader client_secret: String?
+        attr_reader code_verifier: String?
+        def initialize: (grant_type: String, code: String, ?redirect_uri: String?, ?client_id: String?, ?client_secret: String?,
+                         ?code_verifier: String?) -> void
+      end
     end
 
     class App
@@ -634,6 +683,8 @@ module Adornment
         attr_reader openapi_url: String?
         attr_reader docs_url: String?
         attr_reader swagger_ui_oauth2_redirect_url: String?
+        attr_reader swagger_ui_init_oauth: Hash[Symbol, untyped]?
+        attr_reader swagger_ui_parameters: Hash[Symbol, untyped]?
         attr_reader dependencies: Array[Security::dependency_entry]
         attr_reader generate_unique_id: ^(RouteInfo) -> String
         attr_reader validators: Array[Validation::_Plugin]
@@ -641,6 +692,8 @@ module Adornment
         attr_reader error_renderer: Symbol | Runtime::Renderers::_Renderer
         attr_reader casing: Casing::style
         def strict?: () -> bool
+        def init_oauth: () -> Hash[String, untyped]?
+        def swagger_ui_settings: () -> Hash[String, untyped]
         def casing_style: () -> Symbol?
         def lint?: () -> bool
         def info_for: (Class app_class) -> Hash[Symbol, String]
@@ -655,7 +708,9 @@ module Adornment
 
       def self.[]: (?info: Hash[Symbol, String], ?servers: Array[Hash[Symbol, String]], ?tag_docs: Hash[String, String],
                     ?strict: bool, ?lint: bool, ?openapi_url: String?, ?docs_url: String?,
-                    ?swagger_ui_oauth2_redirect_url: String?, ?dependencies: Array[Security::dependency_entry],
+                    ?swagger_ui_oauth2_redirect_url: String?, ?swagger_ui_init_oauth: Hash[Symbol, untyped]?,
+                    ?swagger_ui_parameters: Hash[Symbol, untyped]?,
+                    ?dependencies: Array[Security::dependency_entry],
                     ?generate_unique_id: ^(RouteInfo) -> String, ?validators: Array[Validation::_Plugin],
                     ?error_handlers: Array[Class], ?error_renderer: Symbol | Runtime::Renderers::_Renderer,
                     ?json_api_negotiation: bool, ?casing: Casing::style) -> singleton(App)
@@ -695,6 +750,17 @@ module Adornment
           def fallback: () -> rack_response
           def openapi_ref: (singleton(HTTPError) klass, untyped components) -> Hash[String, untyped]
           def openapi_body: (Array[Hash[String, untyped]] refs) -> Hash[String, untyped]
+        end
+
+        # `:default`
+        class Default < ErrorRenderer
+          INSTANCE: Default
+        end
+
+        # `:json_api`
+        class JSONAPI < ErrorRenderer
+          INSTANCE: JSONAPI
+          def self.pointer: (Array[String | Integer] path) -> String
         end
 
         BY_NAME: Hash[Symbol, _Renderer]

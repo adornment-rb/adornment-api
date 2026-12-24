@@ -2,7 +2,7 @@
 
 module Shop
   class OrderLineResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "An item, with its price at the time."]
 
     Field Integer
     attr_reader :item_id
@@ -10,7 +10,7 @@ module Shop
     Field String
     attr_reader :name
 
-    Field Float
+    Field Float, description: "In USD"
     attr_reader :unit_price
 
     Field Integer

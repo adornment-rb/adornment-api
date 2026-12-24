@@ -1,10 +1,9 @@
 # frozen_string_literal: true
 
 module Shop
-  # A user as the catalogue shows one: an item's seller, a review's author. One type for both, so
-  # a user who is both is included once.
+  # One type for sellers and authors, so a user who is both is included once.
   class CatalogUserResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "A user as the catalogue shows one: an item's seller or a review's author."]
     include Adornment::API::JSONAPI::Resource[type: "users"]
 
     Field Integer

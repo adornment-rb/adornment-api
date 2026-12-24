@@ -102,9 +102,7 @@ module BenchApps
   ITEMS = Array.new(10) { |i| { id: i + 1, name: "item#{i + 1}", price: (i + 1) * 1.5, tags: %w[a b] }.freeze }.freeze
   TOKENS = { "good" => "ann" }.freeze
 
-  class NotFound < NS::HTTPError
-    status 404
-  end
+  class NotFound < NS::HTTPError[status: 404]; end
 
   class Repo
     def find(id) = ITEMS.find { |item| item[:id] == id } || raise(NotFound)

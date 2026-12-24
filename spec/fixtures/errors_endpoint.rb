@@ -30,34 +30,21 @@ module ErrorsFixture
     attr_reader :id
   end
 
-  class ItemNotFound < Adornment::API::HTTPError
-    status 404
-    title "Item not found"
-
+  class ItemNotFound < Adornment::API::HTTPError[status: 404, title: "Item not found"]
     Field Integer
     attr_reader :item_id
   end
 
-  class OutOfStock < Adornment::API::HTTPError
-    status 409
-    title "Out of stock"
-
+  class OutOfStock < Adornment::API::HTTPError[status: 409, title: "Out of stock"]
     Field String
     attr_reader :sku
 
     from Orders::OutOfStock
   end
 
-  class CardDeclined < Adornment::API::HTTPError
-    status 402
-    title "Card declined"
-  end
+  class CardDeclined < Adornment::API::HTTPError[status: 402, title: "Card declined"]; end
 
-  class PaymentUnavailable < Adornment::API::HTTPError
-    status 402
-    title "Payment unavailable"
-    headers "Retry-After" => Integer
-  end
+  class PaymentUnavailable < Adornment::API::HTTPError[status: 402, title: "Payment unavailable", headers: { "Retry-After" => Integer }]; end
 
   class Handlers
     include Adornment::API::ErrorHandlers

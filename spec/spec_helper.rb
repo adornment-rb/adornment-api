@@ -46,7 +46,7 @@ end
 
 module AppHelpers
   # A named endpoint class whose body is evaluated in a block. Block bodies resolve constants
-  # lexically, so write `R::OneOf` there (a keyword `class` body can say `OneOf`).
+  # lexically, so write `R::AnyOf` there (a keyword `class` body can say `AnyOf`).
   def endpoint(name = "TestEndpoint", &body)
     klass = Class.new
     stub_const(name, klass)

@@ -94,41 +94,75 @@ module Adornment
     # reach error class bodies (constant lookup there searches every ancestor).
     # @api private
     module ErrorSettings
-      UNSET = Object.new.freeze
       NONE = [].freeze
       EMPTY = {}.freeze
 
-      # Setting => how its value is checked (the problem, or nil). Each class keeps only the
-      # settings it sets; `status`, `headers` and `title` are read through its superclasses,
-      # `code` names one class (by default its own name).
+      TEXT = -> (v) { "must be a non-empty String" unless v.is_a?(String) && !v.empty? }
+
+      # Setting (a key of `HTTPError[...]`, a class method of the error) => how its value is
+      # checked: the problem, or nil.
       RULES = {
-        status: -> (v) { "status must be an Integer in 100..599, got #{v.inspect}" unless v.is_a?(Integer) && (100..599).cover?(v) },
-        headers: -> (v) { "headers takes a Hash of name => type" unless v.is_a?(Hash) },
-        code: -> (v) { "code must be a non-empty String, got #{v.inspect}" unless v.is_a?(String) && !v.empty? },
-        title: -> (v) { "title must be a non-empty String, got #{v.inspect}" unless v.is_a?(String) && !v.empty? }
+        status: -> (v) { "must be an Integer in 100..599" unless v.is_a?(Integer) && (100..599).cover?(v) },
+        headers: -> (v) { "must be a Hash of name => type" unless v.is_a?(Hash) },
+        code: TEXT,
+        title: TEXT,
+        description: -> (v) { TEXT.call(v) unless v.nil? }
       }.freeze
-      INHERITED = %i[status headers title].freeze
+
+      # The settings that belong to one class, not to its subclasses.
+      OWN = %i[code description].freeze
 
       # Field names an error may not declare: its own members and `Exception`'s methods.
       RESERVED = %i[source detail headers meta status code title id links
                     message cause backtrace backtrace_locations full_message exception set_backtrace detailed_message].freeze
+
+      # Keys a field may not be written under: the body has them (`{"code", "message", ...fields}`).
+      RESERVED_KEYS = %i[code message].freeze
 
       # One `from` declaration: `exception` is answered with `error`, built from the block's Hash
       # (or, without a block, from the exception's readers named like the error's fields).
       Mapping = Data.define(:exception, :error, :block, :location)
 
       OBJECT_HASH = ::Kernel.instance_method(:hash)
+
+      # What is wrong with the settings of an error class, which may define them itself.
+      # @param klass [Class]
+      # @return [Array<String>]
+      def self.problems(klass)
+        RULES.filter_map do |key, rule|
+          value = klass.public_send(key)
+          problem = rule.call(value)
+          "#{klass}.#{key} #{problem}, got #{value.inspect}" if problem
+        end
+      end
+
+      # The JSON Schema of the `code` or `title` in a body: the class's own, unless its errors
+      # define theirs.
+      # @return [Hash]
+      def self.text_schema(klass, key)
+        klass.instance_method(key).owner.equal?(HTTPError) ? { "const" => klass.public_send(key) } : { "type" => "string" }
+      end
+
+      # Why `from` and `ExceptionHandler` do not take `exception`: no app would ever ask its mapping.
+      # A module is taken, since an exception may include it.
+      # @param exception [Module]
+      # @return [String, nil]
+      def self.mapping_problem(exception)
+        return nil unless exception.is_a?(Class)
+
+        if exception <= HTTPError || exception <= ResponseValidationError
+          "#{exception.inspect} is answered by the app itself, never through a mapping (App[error_renderer:] changes its format)"
+        elsif Runtime::Reporter::UNHANDLED.none? { |kind| exception <= kind || kind <= exception }
+          "#{exception.inspect} is not an exception an app answers (a StandardError, a ScriptError or a SystemStackError)"
+        end
+      end
     end
 
     # An error an action may raise, answered with its status and the app's error renderer. It is
     # also an adornment-model class: its fields (`Field(...)` above `attr_reader`) are validated
     # when it is built and rendered as its `meta`.
     #
-    #   class OutOfStock < Adornment::API::HTTPError
-    #     status 409
-    #     code "out_of_stock"            # default: the class name, snake_case, without "_error"
-    #     title "Out of stock"           # default: the status's reason phrase
-    #
+    #   class OutOfStock < Adornment::API::HTTPError[status: 409, title: "Out of stock"]
     #     Field(String)
     #     attr_reader :sku
     #
@@ -140,9 +174,12 @@ module Adornment
     #   raise OutOfStock.new(sku: "A-1")
     #   raise OutOfStock.new(sku: "A-1").at(:order, :sku).with_detail("gone")
     #
-    # `status`, `headers`, `code`, `title` and `from` are class configuration, lowercase (a
-    # capitalized name is an annotation that attaches to the next method); status, headers and
-    # title are inherited. Instances are not frozen (Ruby sets no backtrace on a
+    # The settings, in the brackets: `status:`, `headers:` (name => value type), `code:` (default:
+    # the class name, snake_case, without "_error") and `title:` (default: the status's reason
+    # phrase), and `description:`, the text of its response in the document. They are inherited, except
+    # `code` and `description`, which belong to one class. Each is a method of the class, and all but the
+    # description of the error too; either may be overridden: `def self.title = "Out of stock"` for the class,
+    # `def title = "#{sku} is sold out"` for one error. Instances are not frozen (Ruby sets no backtrace on a
     # frozen exception), and compare by identity, as exceptions do. Error classes are cold code:
     # they compile with adornment-model's `:plain` engine (no generated code, so building an app
     # stays cheap), inherited by every subclass.
@@ -150,44 +187,41 @@ module Adornment
       include Adornment::Model[frozen: false, extra: :forbid, engine: :plain]
 
       class << self
-        # `status 404` sets it; without an argument, the status (inherited).
-        # @param value [Integer] 100..599
-        # @return [Integer, nil]
-        def status(value = ErrorSettings::UNSET)
-          value.equal?(ErrorSettings::UNSET) ? setting(:status) : configure(:status, value)
+        # A subclass of this error class with some settings: `class NotFoundError < HTTPError[status: 404]`.
+        # Each is a class method of it (`status`, `headers`, `code`, `title`, `description`), so a class may define
+        # one itself: `def self.title = "No such item"`.
+        # @param config [Hash] `status:` (100..599), `headers:` (response header name => value type),
+        #   `code:`, `title:` and `description:`
+        # @return [Class]
+        # @raise [ArgumentError] for unknown keys and invalid values
+        def [](**config)
+          BuilderOptions.check!("HTTPError", config, ErrorSettings::RULES)
+          base = Class.new(self)
+          Adornment.immutable_copy(config).each do |key, value|
+            next base.define_singleton_method(key) { value } unless ErrorSettings::OWN.include?(key)
+
+            # of the class written on the brackets, not of its subclasses
+            base.define_singleton_method(key) { equal?(base) || superclass.equal?(base) ? value : super() }
+          end
+          base
         end
 
-        # `headers "Retry-After" => Integer` declares the response headers (name => value type);
-        # without an argument, the declaration (inherited). The values are the instance's
-        # {#headers}.
-        # @return [Hash{String => Class}]
-        def headers(spec = ErrorSettings::UNSET)
-          return headers_spec if spec.equal?(ErrorSettings::UNSET)
+        # @return [Integer, nil] inherited
+        def status = nil
 
-          configure(:headers, spec) { spec.to_h { |name, type| [name.to_s, type] }.freeze }
-        end
+        # @return [Hash{String => Class}] the declared response headers, name => value type
+        #   (inherited); the values are the instance's {#headers}
+        def headers = ErrorSettings::EMPTY
 
-        # @return [Hash{String => Class}] the declared response headers
-        def headers_spec = setting(:headers) || ErrorSettings::EMPTY
+        # @return [String] the class's name: `NotFoundError` => "not_found" (derived once the class
+        #   is named)
+        def code = @__api_code || derived_code
 
-        # `code "out_of_stock"` sets it; without an argument, the code: the one set on this class,
-        # or its name: `NotFoundError` => "not_found" (derived once the class is named). Not
-        # inherited.
-        # @return [String]
-        def code(value = ErrorSettings::UNSET)
-          return configure(:code, value) unless value.equal?(ErrorSettings::UNSET)
+        # @return [String] the status's reason phrase
+        def title = STATUS_REASONS.fetch(status.to_i, "HTTP Error")
 
-          own_settings.fetch(:code) { @__api_code || derived_code }
-        end
-
-        # `title "Out of stock"` sets it; without an argument, the title: inherited, or the
-        # status's reason phrase.
-        # @return [String]
-        def title(value = ErrorSettings::UNSET)
-          return configure(:title, value) unless value.equal?(ErrorSettings::UNSET)
-
-          setting(:title) || STATUS_REASONS.fetch(status.to_i, "HTTP Error")
-        end
+        # @return [String, nil] when the error is answered, for its response in the document
+        def description = nil
 
         # Answers `exception` (and its subclasses) with this error. The block receives the
         # exception and returns this error's field values, plus optionally `source:` (an input
@@ -197,6 +231,9 @@ module Adornment
         # @return [void]
         def from(exception, &block)
           raise ArgumentError, "from takes an exception class, got #{exception.inspect}" unless exception.is_a?(Module)
+
+          problem = ErrorSettings.mapping_problem(exception)
+          raise ArgumentError, "from: #{problem}" if problem
 
           frame = caller_locations(1, 1).first
           mapping = ErrorSettings::Mapping.new(exception: exception, error: self, block: block, location: "#{frame.path}:#{frame.lineno}".freeze)
@@ -212,33 +249,11 @@ module Adornment
 
         private
 
-        def configure(key, value)
-          problem = ErrorSettings::RULES.fetch(key).call(value)
-          raise ArgumentError, problem if problem
-
-          stored = block_given? ? yield : Adornment.immutable_copy(value)
-          @__api_settings = own_settings.merge(key => stored).freeze
-          stored
-        end
-
-        def own_settings = @__api_settings || ErrorSettings::EMPTY
-
         # Kept once the class has a name, so answering an error does not derive it again.
         def derived_code
           base = (name || "http_error").split("::").last
           code = base.gsub(/([a-z\d])([A-Z])/, '\1_\2').gsub(/([A-Z]+)([A-Z][a-z])/, '\1_\2').downcase.delete_suffix("_error").freeze
           name ? (@__api_code = code) : code
-        end
-
-        def setting(key)
-          klass = self
-          while klass <= HTTPError
-            settings = klass.instance_variable_get(:@__api_settings)
-            return settings[key] if settings&.key?(key)
-
-            klass = klass.superclass
-          end
-          nil
         end
       end
 
@@ -257,17 +272,17 @@ module Adornment
       def message = detail
       def to_s = detail
 
-      # @return [Hash{String => Object}] response header values (for the headers declared with
-      #   the class's `headers`); override it, or set them with {#with_headers}
+      # @return [Hash{String => Object}] response header values (for the headers the class
+      #   declares); override it, or set them with {#with_headers}
       def headers = @__api_headers || ErrorSettings::EMPTY
 
       # @return [Array<Symbol, String, Integer>, nil] the input the error is about, as a path of
       #   the action's parameters (`[:order, :quantity]`), set with {#at}
       def source = @__api_source
 
-      # @return [Hash{Symbol => Object}] the fields, as the renderer shows them (frozen and empty
-      #   for an error without fields)
-      def meta = self.class.schema[:fields].empty? ? ErrorSettings::EMPTY : to_h
+      # @return [Hash{Symbol => Object}] the fields, as the renderer shows them: each under its
+      #   `key:` (frozen and empty for an error without fields)
+      def meta = self.class.schema[:fields].empty? ? ErrorSettings::EMPTY : to_wire.transform_keys(&:to_sym)
 
       # @return [Exception, nil] the exception this error was converted from (`from` or an
       #   `ExceptionHandler`), for logs
@@ -294,6 +309,11 @@ module Adornment
         self
       end
 
+      # `raise error, "gone"`: a copy of the error with the text as its detail. `raise error` raises
+      # the error itself.
+      # @return [HTTPError]
+      def exception(detail = nil) = detail.nil? ? self : clone.with_detail(detail)
+
       # Identity, as for any exception (the model compares field values).
       def ==(other) = equal?(other)
       alias eql? ==
@@ -306,10 +326,7 @@ module Adornment
     #   raise Adornment::API::RequestValidationError.new(details: [
     #     Adornment::API::ErrorDetail.new(type: "value_error", loc: ["body", "grant_type"], msg: "Unsupported grant type")
     #   ])
-    class RequestValidationError < HTTPError
-      status 422
-      code "validation_failed"
-
+    class RequestValidationError < HTTPError[status: 422, code: "validation_failed"]
       # @return [Array<ErrorDetail>]
       Field(List[Any])
       attr_reader :details
@@ -318,37 +335,23 @@ module Adornment
     end
 
     # A request the action cannot read (a JSON:API `include` or `fields` that does not fit).
-    class BadRequest < HTTPError
-      status 400
-    end
+    class BadRequest < HTTPError[status: 400]; end
 
     # No route matches the path.
-    class NotFound < HTTPError
-      status 404
-    end
+    class NotFound < HTTPError[status: 404]; end
 
     # The path matches, the method does not; `Allow` lists the methods it has.
-    class MethodNotAllowed < HTTPError
-      status 405
-      headers "Allow" => String
-    end
+    class MethodNotAllowed < HTTPError[status: 405, headers: { "Allow" => String }]; end
 
     # JSON:API: every `Accept` range of its media type has parameters.
-    class NotAcceptable < HTTPError
-      status 406
-    end
+    class NotAcceptable < HTTPError[status: 406]; end
 
     # JSON:API: the request's `Content-Type` is its media type with parameters.
-    class UnsupportedMediaType < HTTPError
-      status 415
-    end
+    class UnsupportedMediaType < HTTPError[status: 415]; end
 
     # An exception nothing maps, or a response that does not match its declaration. The framework
     # builds it without a detail, so nothing about the exception is shown; a detail given when
     # raising it explicitly is rendered like any error's.
-    class InternalError < HTTPError
-      status 500
-      code "internal_server_error"
-    end
+    class InternalError < HTTPError[status: 500, code: "internal_server_error"]; end
   end
 end

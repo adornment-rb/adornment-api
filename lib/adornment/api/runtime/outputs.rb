@@ -21,6 +21,11 @@ module Adornment
 
       EMPTY_BODY = [].freeze
 
+      # The statuses whose responses never have a body (RFC 9110): a server drops one, or sends
+      # what the client then reads as the start of the next response.
+      # @param status [Integer]
+      def self.bodiless?(status) = status < 200 || status == 204 || status == 304
+
       # Rack 2 keeps the cookies of a response in one `Set-Cookie` value, a line each; Rack 3 in a list.
       COOKIE_LINES = ::Rack.release < "3"
 
@@ -155,9 +160,9 @@ module Adornment
         end
       end
 
-      # `Output OneOf[A, B]`: an instance of one of the models renders as that model; any other
+      # `Output AnyOf[A, B]`: an instance of one of the models renders as that model; any other
       # value by the first schema that accepts it.
-      class OneOfBody < SchemaBody
+      class AnyOfBody < SchemaBody
         # @return [Array<Object>] the schema adapters, in declaration order
         attr_reader :adapters
 
@@ -177,7 +182,7 @@ module Adornment
 
             issues.concat(result.issues)
           end
-          Outputs.invalid!("#{what} (none of #{candidates.size} OneOf schemas)", issues)
+          Outputs.invalid!("#{what} (none of #{candidates.size} AnyOf schemas)", issues)
         end
 
         private
@@ -323,9 +328,9 @@ module Adornment
         end
       end
 
-      # `Output OneOf[JSONAPI[A], JSONAPI[B]]`: resource instances go to the document of their class;
+      # `Output AnyOf[JSONAPI[A], JSONAPI[B]]`: resource instances go to the document of their class;
       # any other value to the first document that accepts it.
-      class OneOfDocumentsBody < JSONAPIBody
+      class AnyOfDocumentsBody < JSONAPIBody
         # @return [Array<JSONAPIBody>] in declaration order
         attr_reader :bodies
 
@@ -350,7 +355,7 @@ module Adornment
           rescue ResponseValidationError => e
             problems << e.message
           end
-          raise ResponseValidationError, "#{what} matches none of #{@bodies.size} OneOf documents: #{problems.join('; ')}"
+          raise ResponseValidationError, "#{what} matches none of #{@bodies.size} AnyOf documents: #{problems.join('; ')}"
         end
       end
 
@@ -390,7 +395,7 @@ module Adornment
 
       # The `Output`s of an operation, by status.
       class Spec
-        # @return [Hash{Integer => SchemaBody, ListBody, OneOfBody, Empty, FileBody, RedirectBody}]
+        # @return [Hash{Integer => SchemaBody, ListBody, AnyOfBody, Empty, FileBody, RedirectBody}]
         attr_reader :responses
         # @return [Hash{Integer => HeaderSpec}]
         attr_reader :header_specs
@@ -398,8 +403,11 @@ module Adornment
         attr_reader :default_status
         # @return [Array<Integer>]
         attr_reader :statuses
+        # @return [Hash{Integer => String}] the `description:` of each `Output` that has one
+        attr_reader :descriptions
 
-        def initialize(responses, header_specs, default_status)
+        def initialize(responses, header_specs, default_status, descriptions)
+          @descriptions = descriptions.freeze
           @responses = responses.freeze
           @statuses = responses.keys.freeze
           @header_specs = header_specs.freeze
@@ -417,7 +425,7 @@ module Adornment
         def initialize(klass)
           @klass = klass
           @status = klass.status
-          @header_spec = HeaderSpec.new(klass.headers_spec)
+          @header_spec = HeaderSpec.new(klass.headers)
           freeze
         end
       end
