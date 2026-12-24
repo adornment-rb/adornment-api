@@ -27,6 +27,10 @@ module Adornment
     module Any
     end
 
+    module AnyOf
+      def self.[]: (*untyped members, **untyped options) -> untyped
+    end
+
     class Error
     end
   end

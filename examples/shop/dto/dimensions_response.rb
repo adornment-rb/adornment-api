@@ -2,7 +2,7 @@
 
 module Shop
   class DimensionsResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "The size and weight of an item's package."]
 
     Field Float
     attr_reader :width_cm

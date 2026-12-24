@@ -114,7 +114,7 @@ module OpenapiSpec
         expect(doc["paths"].keys).not_to include("/reports/debug", "/pets/{name}")
       end
 
-      it "documents every Output: several statuses, OneOf, nil, File, Redirect, and raises: of the class" do
+      it "documents every Output: several statuses, AnyOf, nil, File, Redirect, and raises: of the class" do
         create = doc.dig("paths", "/reports", "post", "responses")
         expect(create.keys).to eq(%w[201 202 410 500])
         expect(create.dig("201", "headers", "Location")).to eq("required" => true, "schema" => { "type" => "string" })
@@ -150,9 +150,11 @@ module OpenapiSpec
         .to eq([%w[q query], %w[category_id query], %w[min_price query], %w[max_price query], %w[sort query],
                 %w[tag query], %w[page query], %w[per_page query], %w[X-Request-ID header], %w[currency cookie]])
       expect(index["parameters"][5]["schema"])
-        .to eq("type" => "array", "items" => { "type" => "string" }, "maxItems" => 5, "title" => "Tag", "default" => [])
+        .to eq("type" => "array", "items" => { "type" => "string" }, "maxItems" => 5, "title" => "Tag",
+               "description" => "Items with all of these: `?tag=a&tag=b`", "default" => [])
       expect(index["parameters"][4]["schema"])
-        .to eq("type" => "string", "enum" => %w[newest name price -price], "title" => "Sort", "default" => "newest")
+        .to eq("type" => "string", "enum" => %w[newest name price -price], "title" => "Sort",
+               "description" => "`-price`: the highest price first", "default" => "newest")
       expect(index["parameters"][7]["schema"])
         .to eq("type" => "integer", "minimum" => 1, "maximum" => 100, "title" => "Per Page", "default" => 20)
       expect(index.dig("responses", "200", "content", "application/json", "schema")).to eq("$ref" => "#/components/schemas/Shop.ItemPageResponse")
@@ -178,18 +180,16 @@ module OpenapiSpec
         .to eq("$ref" => "#/components/schemas/Shop.CreateItemRequest")
       expect(create.dig("responses", "201", "headers", "Location")).to eq("required" => true, "schema" => { "type" => "string" })
       expect(doc.dig("components", "schemas", "Shop.CreateItemRequest", "properties", "category_id"))
-        .to eq("type" => %w[integer null], "title" => "Category Id", "default" => nil)
-      expect(doc.dig("paths", "/items/{id}", "delete", "responses", "204")).to eq("description" => "No Content")
+        .to eq("type" => %w[integer null], "title" => "Category Id", "description" => "The category it is listed in",
+               "examples" => [1], "default" => nil)
+      expect(doc.dig("paths", "/items/{id}", "delete", "responses", "204")).to eq("description" => "Removed")
       expect(doc.dig("paths", "/items/{id}/image", "put", "requestBody", "content").keys).to eq(["multipart/form-data"])
     end
 
     it "groups errors that share a status with anyOf: a body may fit two of them" do
       out = Models.build(v: ANY)
-      stub_const("AError", Class.new(R::HTTPError) { status 409 })
-      stub_const("BError", Class.new(R::HTTPError) do
-        status 409
-        headers "X-Why" => String
-
+      stub_const("AError", Class.new(R::HTTPError[status: 409]))
+      stub_const("BError", Class.new(R::HTTPError[status: 409, headers: { "X-Why" => String }]) do
         Field(String)
         attr_reader :why
       end)
@@ -228,6 +228,61 @@ module OpenapiSpec
                                      "<title>Shop API</title>")
         hidden = Shop::ShopApp[docs_url: nil].new
         expect(request(hidden, :get, "/docs").status).to eq(404)
+      end
+
+      # What the docs page hands to SwaggerUIBundle, before its own oauth2RedirectUrl.
+      def swagger_ui_options(app, env = {})
+        JSON.parse(request(app, :get, "/docs", env: env).body[/SwaggerUIBundle\(Object\.assign\((\{.*?\}), \{ oauth2RedirectUrl/, 1])
+      end
+
+      it "gives Swagger UI the settings of swagger_ui_parameters:, under its own names" do
+        expect(swagger_ui_options(Shop::ShopApp[swagger_ui_parameters: nil].new)).to eq("url" => "/openapi.json", "dom_id" => "#swagger-ui")
+        set = Shop::ShopApp[swagger_ui_parameters: {
+          persist_authorization: true, doc_expansion: "none", filter: "items", default_models_expand_depth: -1,
+          syntax_highlight: { activated: true, theme: "nord" }, supported_submit_methods: %w[get head], validator_url: nil,
+          operations_sorter: "alpha", try_it_out_enabled: false
+        }].new
+        expect(swagger_ui_options(set, { "SCRIPT_NAME" => "/api" })).to eq(
+          "persistAuthorization" => true, "docExpansion" => "none", "filter" => "items", "defaultModelsExpandDepth" => -1,
+          "syntaxHighlight" => { "activated" => true, "theme" => "nord" }, "supportedSubmitMethods" => %w[get head], "validatorUrl" => nil,
+          "operationsSorter" => "alpha", "tryItOutEnabled" => false, "url" => "/api/openapi.json", "dom_id" => "#swagger-ui"
+        )
+        expect(swagger_ui_options(Shop::ShopApp[swagger_ui_parameters: { syntax_highlight: false, filter: true }].new))
+          .to include("syntaxHighlight" => false, "filter" => true)
+      end
+
+      it "keeps a setting's text inside the script" do
+        closing = Shop::ShopApp[swagger_ui_parameters: { filter: "</script><script>alert(1)</script>" }].new
+        expect(request(closing, :get, "/docs").body.scan("</script>").size).to eq(2) # the bundle's tag and the page's own
+        expect(swagger_ui_options(closing)["filter"]).to eq("</script><script>alert(1)</script>")
+      end
+
+      it "refuses swagger_ui_parameters: that are not Swagger UI's plain settings, and values of another type" do
+        refused = -> (value) { Adornment::API::App[swagger_ui_parameters: value] }
+        # The page's own settings, JavaScript ones, and the one that lets a link change the others.
+        %i[url dom_id oauth2_redirect_url request_interceptor plugins query_config_enabled].each do |key|
+          expect { refused.call({ key => "x" }) }.to raise_error(ArgumentError, /swagger_ui_parameters: takes deep_linking:, .*; not :#{key}/)
+        end
+        expect { refused.call({ doc_expansion: "all" }) }.to raise_error(ArgumentError, /doc_expansion: must be one of "list", "full", "none"/)
+        expect { refused.call({ operations_sorter: "size" }) }.to raise_error(ArgumentError, /operations_sorter: must be one of "alpha", "method"/)
+        expect { refused.call({ persist_authorization: "yes" }) }.to raise_error(ArgumentError, /persist_authorization: must be true or false/)
+        expect { refused.call({ max_displayed_tags: "3" }) }.to raise_error(ArgumentError, /max_displayed_tags: must be an Integer/)
+        expect { refused.call({ filter: 1 }) }.to raise_error(ArgumentError, /filter: must be true, false or a String/)
+        expect { refused.call({ validator_url: false }) }.to raise_error(ArgumentError, /validator_url: must be a String or nil/)
+        expect { refused.call({ supported_submit_methods: "get" }) }.to raise_error(ArgumentError, /must be an Array of Strings/)
+        [true, { theme: "dracula" }, { activated: "yes" }, { style: "nord" }].each do |highlight|
+          expect { refused.call({ syntax_highlight: highlight }) }.to raise_error(ArgumentError, /syntax_highlight: must be false, or a Hash of activated:/)
+        end
+        expect { refused.call(%w[persistAuthorization]) }.to raise_error(ArgumentError, /must be a Hash of Swagger UI settings/)
+        expect(Adornment::API::App[swagger_ui_parameters: nil].config.swagger_ui_settings).to eq({})
+      end
+
+      it "takes every setting of swagger_ui_parameters: with a value of its type" do
+        samples = { boolean: true, integer: 2, boolean_or_string: "items", strings: %w[get], optional_string: "https://validator.example",
+                    syntax_highlight: { theme: "idea" } }
+        table = Adornment::API::App::SwaggerUI::PARAMETERS
+        all = table.to_h { |key, (_name, type)| [key, type.is_a?(Array) ? type.first : samples.fetch(type)] }
+        expect(swagger_ui_options(Shop::ShopApp[swagger_ui_parameters: all].new).keys).to eq(table.values.map(&:first) + %w[url dom_id])
       end
 
       it "loads Swagger UI by exact version, each file with its hash" do

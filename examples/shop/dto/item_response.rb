@@ -5,7 +5,7 @@ Shop.require_siblings(__FILE__, "image_response")
 module Shop
   # Built from an Item record: only these readers are read.
   class ItemResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "An item on sale."]
 
     Field Integer
     attr_reader :id
@@ -13,22 +13,22 @@ module Shop
     Field String
     attr_reader :name
 
-    Field Float
+    Field Float, description: "In USD; in a search, in the currency its `meta` names"
     attr_reader :price
 
-    Field Integer
+    Field Integer, description: "How many are left"
     attr_reader :stock
 
     Field List[String]
     attr_reader :tags
 
-    Field Optional[Integer]
+    Field Optional[Integer], description: "The category it is listed in"
     attr_reader :category_id
 
-    Field Integer
+    Field Integer, description: "The user who sells it"
     attr_reader :owner_id
 
-    Field Optional[ImageResponse]
+    Field Optional[ImageResponse], description: "null until one is uploaded"
     attr_reader :image
 
     Field Time

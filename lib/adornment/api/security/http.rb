@@ -16,29 +16,29 @@ module Adornment
         alias_method :to_s, :inspect
       end
 
-      # Extracts `HTTPAuthorizationCredentials` for an HTTP authentication scheme.
-      # It does not check whether the request's scheme matches the configured `scheme`.
+      # `Authorization: <scheme> ...` for any `scheme:`, compared in any case; the value is
+      # `HTTPAuthorizationCredentials`.
       class HTTPBase < Scheme
-        def initialize(scheme:, scheme_name: nil, description: nil, auto_error: true)
-          Security.check!("HTTPBase.new", { scheme: scheme }, { scheme: :string })
-          http("HTTPBase.new", scheme, nil, { scheme_name: scheme_name, description: description, auto_error: auto_error })
+        def initialize(scheme:, scheme_name: nil, description: nil, auto_error: true, extra: {})
+          Security.check!("HTTPBase.new", { scheme: scheme }, { scheme: :auth_scheme })
+          http("HTTPBase.new", scheme, { scheme_name: scheme_name, description: description, auto_error: auto_error, extra: extra })
         end
 
         private
 
-        def http(label, scheme, expected, options, extra = {}, challenge: API.title(scheme), parse: :credentials)
+        def http(label, scheme, options, extra = {}, challenge: API.title(scheme), parse: :credentials)
           configure(label, options, read: :authorization, key: nil, parse: parse, challenge: challenge,
-                                    expected_scheme: expected, openapi: { type: "http", "scheme" => scheme, **extra })
+                                    expected_scheme: scheme.downcase.freeze, openapi: { type: "http", "scheme" => scheme, **extra })
         end
       end
 
       # `Authorization: Basic ...`; the value is `HTTPBasicCredentials`. `realm:` goes into the
       # `WWW-Authenticate` challenge.
       class HTTPBasic < HTTPBase
-        def initialize(realm: nil, scheme_name: nil, description: nil, auto_error: true)
+        def initialize(realm: nil, scheme_name: nil, description: nil, auto_error: true, extra: {})
           Security.check!("HTTPBasic.new", { realm: realm }, { realm: :optional_string })
           @realm = realm&.dup&.freeze
-          http("HTTPBasic.new", "basic", "basic", { scheme_name: scheme_name, description: description, auto_error: auto_error },
+          http("HTTPBasic.new", "basic", { scheme_name: scheme_name, description: description, auto_error: auto_error, extra: extra },
                challenge: realm ? "Basic realm=\"#{realm.gsub(/["\\]/) { |c| "\\#{c}" }}\"" : "Basic", parse: :basic)
         end
 
@@ -48,17 +48,17 @@ module Adornment
 
       # `Authorization: Bearer ...`; the value is `HTTPAuthorizationCredentials`.
       class HTTPBearer < HTTPBase
-        def initialize(bearer_format: nil, scheme_name: nil, description: nil, auto_error: true)
+        def initialize(bearer_format: nil, scheme_name: nil, description: nil, auto_error: true, extra: {})
           Security.check!("HTTPBearer.new", { bearer_format: bearer_format }, { bearer_format: :optional_string })
-          http("HTTPBearer.new", "bearer", "bearer", { scheme_name: scheme_name, description: description, auto_error: auto_error },
+          http("HTTPBearer.new", "bearer", { scheme_name: scheme_name, description: description, auto_error: auto_error, extra: extra },
                { "bearerFormat" => bearer_format }.compact)
         end
       end
 
       # `Authorization: Digest ...` (no digest computation); the value is `HTTPAuthorizationCredentials`.
       class HTTPDigest < HTTPBase
-        def initialize(scheme_name: nil, description: nil, auto_error: true)
-          http("HTTPDigest.new", "digest", "digest", { scheme_name: scheme_name, description: description, auto_error: auto_error })
+        def initialize(scheme_name: nil, description: nil, auto_error: true, extra: {})
+          http("HTTPDigest.new", "digest", { scheme_name: scheme_name, description: description, auto_error: auto_error, extra: extra })
         end
       end
     end

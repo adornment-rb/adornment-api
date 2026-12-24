@@ -3,14 +3,13 @@
 Shop.require_siblings(__FILE__, "order_line_response")
 
 module Shop
-  # What an order would cost now: nothing is charged or reserved.
   class QuoteResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "What an order would cost now."]
 
     Field List[OrderLineResponse]
     attr_reader :lines
 
-    Field Float
+    Field Float, description: "In USD"
     attr_reader :total
   end
 end

@@ -33,11 +33,7 @@ module ErrorRenderersSpec
     attr_reader :status
   end
 
-  class OrderConflict < Adornment::API::HTTPError
-    status 409
-    code "order_conflict"
-    title "Order conflict"
-
+  class OrderConflict < Adornment::API::HTTPError[status: 409, code: "order_conflict", title: "Order conflict"]
     Field(Integer)
     attr_reader :max
   end
@@ -199,8 +195,7 @@ module ErrorRenderersSpec
 
       it "takes a from block's source:" do
         stub_const("Orders::TooMany", Class.new(StandardError))
-        stub_const("TooMany", Class.new(R::HTTPError) do
-          status 422
+        stub_const("TooMany", Class.new(R::HTTPError[status: 422]) do
           from(Orders::TooMany) { |_e| { source: %i[order quantity], detail: "at most 10" } }
         end)
         app = orders_app(raises: TooMany) { raise Orders::TooMany }
@@ -220,7 +215,7 @@ module ErrorRenderersSpec
       end
 
       it "falls back to a fixed 500 document when rendering fails" do
-        stub_const("BadHeader", Class.new(R::HTTPError) { status 429; headers "Retry-After" => Integer })
+        stub_const("BadHeader", Class.new(R::HTTPError[status: 429, headers: { "Retry-After" => Integer }]))
         app = orders_app { raise BadHeader }
         response = post(app)
         expect([response.status, response.body]).to eq([500, '{"errors":[{"status":"500","code":"internal_server_error","title":"Internal Server Error"}]}'])

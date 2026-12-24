@@ -9,13 +9,37 @@
 # and Furniture (2); brands Lumen (1) and Nordic Oak (2); items Desk lamp (1: 24.5, 3 in stock, tags
 # desk and led, Lumen) and Oak chair (2: 120.0, 1 in stock, used, Nordic Oak, the lamp as its
 # accessory), both Ann's.
+#
+# Google is replaced by FakeGoogle: the suite asks it nothing. `google_token` makes a token it knows.
 ENV["RACK_ENV"] = "test"
+ENV["GOOGLE_CLIENT_ID"] = "shop.apps.googleusercontent.com"
 
 require "json"
 require "rack/test"
 require_relative "../app"
 
+# Stands in for Shop::GoogleTokens: what "Google" answers about a token, by token.
+class FakeGoogle
+  attr_reader :tokens
+  attr_accessor :down
+
+  def initialize = reset!
+
+  def reset!
+    @tokens = {}
+    @down = false
+  end
+
+  def info(token)
+    raise Shop::GoogleUnavailable, "execution expired" if down
+
+    tokens[token]
+  end
+end
+
 module ShopHelpers
+  GOOGLE = FakeGoogle.new
+  Shop::ShopApp.stub Shop::GoogleTokens, GOOGLE
   APP, = Rack::Builder.parse_file(File.expand_path("../config.ru", __dir__)) # Rack 2 also returns options
   ADDRESS = { line1: "1 Main St", city: "Kyiv", zip: "01001" }.freeze
   ADDRESS_JSON = ADDRESS.transform_keys(&:to_s).freeze
@@ -52,6 +76,14 @@ module ShopHelpers
 
   def use_token(token) = header("Authorization", "Bearer #{token}")
 
+  # A token Google issued to the shop's client for this account; `about` changes what Google says of it.
+  def google_token(email, **about)
+    token = "ya29.#{email}"
+    GOOGLE.tokens[token] = { "aud" => Shop::GOOGLE_CLIENT_ID, "sub" => "1000", "email" => email, "email_verified" => "true",
+                             "scope" => Shop::Schemes::GOOGLE_SCOPES.keys.join(" ") }.merge(about.transform_keys(&:to_s))
+    token
+  end
+
   def place_order(lines: [{ item_id: 1 }], payment_method_id: "pm_card_visa", **more)
     post_json("/orders", { lines: lines, shipping_address: ADDRESS, payment_method_id: payment_method_id, **more })
   end
@@ -60,7 +92,10 @@ end
 RSpec.configure do |config|
   config.include Rack::Test::Methods
   config.include ShopHelpers
-  config.before { Shop::Store.instance.reset! }
+  config.before do
+    Shop::Store.instance.reset!
+    ShopHelpers::GOOGLE.reset!
+  end
   config.disable_monkey_patching!
   config.order = :random
   Kernel.srand config.seed

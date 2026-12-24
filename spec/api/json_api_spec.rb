@@ -312,7 +312,7 @@ RSpec.describe "JSON:API outputs" do
         define_method(:c) { nil }
 
         Get "/d"
-        Output R::OneOf[R::JSONAPI[article], plain]
+        Output R::AnyOf[R::JSONAPI[article], plain]
         define_method(:d) { nil }
 
         Get "/e"
@@ -323,7 +323,7 @@ RSpec.describe "JSON:API outputs" do
     expect(problems).to include(a_string_matching(/#a: Output JSONAPI\[...\] takes a resource model class/),
                                 a_string_matching(/#b: Output selection: applies to Output JSONAPI\[...\]/),
                                 a_string_matching(/#c: Output 200: JSONAPI\[JSONAPISpec::ArticleResponse\] is a whole document/),
-                                a_string_matching(/#d: OneOf takes JSONAPI\[...\] documents or other schemas, not both/),
+                                a_string_matching(/#d: AnyOf takes JSONAPI\[...\] documents or other schemas, not both/),
                                 a_string_matching(/#e: Output JSONAPI\[...\] takes a resource model class/))
   end
 end

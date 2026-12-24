@@ -264,11 +264,11 @@ module ResponseContractSpec
     end
 
     it "the security app answers what its document says, with credentials and without" do
-      credentials = [{}, { "HTTP_AUTHORIZATION" => "Bearer good-me-items-status-read-admin", "HTTP_X_KEY" => "k" },
+      credentials = [{}, { "HTTP_AUTHORIZATION" => "Bearer good-me-items-status-read-admin", "HTTP_X_KEY" => "k", "puma.peercert" => "certificate" },
                      { "HTTP_AUTHORIZATION" => "Basic #{['user:pass'].pack('m0')}" }]
       found, reached = answers(SecurityFixture::App.new, credentials: -> { credentials })
       expect(found.first(20)).to eq([])
-      expect(succeeded(reached)).to be >= 13 # of 18: the rest need a cookie, or two credentials in one header
+      expect(succeeded(reached)).to be >= 13 # of 19: the rest need a cookie, or two credentials in one header
     end
 
     # These two fixtures are written for their documents; their actions return placeholders, and a

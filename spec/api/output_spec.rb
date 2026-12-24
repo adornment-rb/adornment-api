@@ -128,13 +128,13 @@ module OutputSpec
       end
     end
 
-    describe "Output OneOf[A, B]" do
+    describe "Output AnyOf[A, B]" do
       it "renders with the first schema that accepts the value, and 500s when none does" do
         stub_const("CatOut", Models.build(kind: String, meows: Integer))
         stub_const("DogOut", Models.build(kind: String, barks: R::Boolean))
         app = build(endpoint do
           Get "/pets/{name}"
-          Output R::OneOf[CatOut, DogOut]
+          Output R::AnyOf[CatOut, DogOut]
           Params name: Path[String]
           define_method(:show) do |name:|
             { "tom" => { kind: "cat", meows: 3 }, "rex" => { kind: "dog", barks: true } }.fetch(name, { kind: "fish" })
@@ -144,7 +144,19 @@ module OutputSpec
         expect(body_of(request(app, :get, "/pets/rex"))).to eq("kind" => "dog", "barks" => true)
         errors = StringIO.new
         expect(request(app, :get, "/pets/nemo", env: { "rack.errors" => errors }).status).to eq(500)
-        expect(errors.string).to include("none of 2 OneOf schemas")
+        expect(errors.string).to include("none of 2 AnyOf schemas")
+      end
+
+      it "is adornment-model's AnyOf, and takes schemas only" do
+        expect(R::AnyOf).to equal(Adornment::Model::AnyOf)
+        stub_const("CatOut", Models.build(kind: String, meows: Integer))
+        stub_const("DogOut", Models.build(kind: String, barks: R::Boolean))
+        klass = endpoint("KeywordEndpoint") do
+          Get "/pets"
+          Output R::AnyOf[CatOut, DogOut, in: %w[cat dog]]
+          define_method(:index) { {} }
+        end
+        expect(registry_problems { build(klass) }).to eq(["KeywordEndpoint#index: AnyOf takes schemas only, got in:"])
       end
     end
 
@@ -234,7 +246,7 @@ module OutputSpec
         define_method(:d) { "" }
 
         Get "/e"
-        Output R::OneOf[out]
+        Output R::AnyOf[out]
         define_method(:e) { {} }
 
         Get "/f"
@@ -251,7 +263,7 @@ module OutputSpec
         "BadOutputEndpoint#c: Output type: of a JSON body must be a JSON media type, got \"text/csv\"",
         "BadOutputEndpoint#g: Output type: applies to Output File and to JSON bodies, got it for nil",
         "BadOutputEndpoint#d: Output File type: must be a media type String, got \"csv\"",
-        "BadOutputEndpoint#e: OneOf takes at least two schemas",
+        "BadOutputEndpoint#e: AnyOf takes at least two schemas",
         "BadOutputEndpoint#f: Output status must be an Integer in 100..599, got 99"
       )
       # rejected where it is declared, with Ruby's own message from Output#initialize
@@ -294,10 +306,7 @@ module OutputSpec
       end
 
       it "refuses a header value that would end its line: declared or not, an error's, a redirect's URL" do
-        stub_const("Limited", Class.new(R::HTTPError) do
-          status 429
-          headers "Retry-After" => String
-        end)
+        stub_const("Limited", Class.new(R::HTTPError[status: 429, headers: { "Retry-After" => String }]))
         out = item_out
         injected = "1\r\nSet-Cookie: admin=1"
         named = { "nul" => "a\0b" } # a request cannot carry a NUL in its query; an action can still produce one

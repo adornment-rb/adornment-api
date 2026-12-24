@@ -23,16 +23,14 @@ module SecurityFixture
                                   implicit: { authorization_url: "/implicit" } },
                          scheme_name: "ClientCredentials")
   OIDC = S::OpenIdConnect.new(open_id_connect_url: "https://example.com/.well-known/openid-configuration")
+  CERTIFICATE = S::MutualTLS.new(env: "puma.peercert", description: "A certificate signed by the example CA")
   OPTIONAL_KEY = S::APIKeyHeader.new(name: "X-Key", scheme_name: "OptionalKey", auto_error: false)
   OPTIONAL_BEARER = S::HTTPBearer.new(scheme_name: "OptionalBearer", auto_error: false)
 
   Out = Models.build(v: ANY)
   TokenOut = Models.build(access_token: String, token_type: String)
 
-  class Unauthorized < R::HTTPError
-    status 401
-    headers "WWW-Authenticate" => String
-  end
+  class Unauthorized < R::HTTPError[status: 401, headers: { "WWW-Authenticate" => String }]; end
 
   # The current user: verifies the token (here: "good-<scopes>") against the scopes
   # required on the way to it.
@@ -157,6 +155,11 @@ module SecurityFixture
     Output Out
     Params authorization: Security[OIDC]
     def oidc(authorization:) = { v: authorization }
+
+    Get "/certificate"
+    Output Out
+    Params certificate: Security[CERTIFICATE]
+    def certificate(certificate:) = { v: certificate.to_s }
 
     Get "/merged"
     Output Out

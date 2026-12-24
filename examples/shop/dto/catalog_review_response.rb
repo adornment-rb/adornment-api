@@ -4,13 +4,13 @@ Shop.require_siblings(__FILE__, "catalog_user_response")
 
 module Shop
   class CatalogReviewResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "A user's review of an item."]
     include Adornment::API::JSONAPI::Resource[type: "reviews"]
 
     Field Integer
     attr_reader :id
 
-    Field Integer
+    Field Integer, description: "1 to 5"
     attr_reader :rating
 
     Field String

@@ -7,7 +7,7 @@ module Adornment
       BUILTIN_ERRORS = [RequestValidationError, Security::NotAuthenticated, BadRequest, NotFound, MethodNotAllowed,
                         NotAcceptable, UnsupportedMediaType, InternalError].freeze
       # Their header declarations, built once (no request builds one for a built-in error).
-      BUILTIN_HEADER_SPECS = BUILTIN_ERRORS.to_h { |klass| [klass, Outputs::HeaderSpec.new(klass.headers_spec)] }.compare_by_identity.freeze
+      BUILTIN_HEADER_SPECS = BUILTIN_ERRORS.to_h { |klass| [klass, Outputs::HeaderSpec.new(klass.headers)] }.compare_by_identity.freeze
 
       # Which {HTTPError} answers an exception that is not one, built when the app is built: from
       # the `from` declarations of the error classes the app uses (those its operations and
@@ -74,10 +74,8 @@ module Adornment
                 end
 
                 klass.schema[:fields].each do |field|
-                  next unless ErrorSettings::RESERVED.include?(field[:name])
-
-                  problems << "#{field[:location] || label}: #{label} field #{field[:name]} is reserved " \
-                              "(an HTTPError member or an Exception method); rename it"
+                  problem = field_problem(field) or next
+                  problems << "#{field[:location] || label}: #{label} field #{field[:name]} #{problem}"
                 end
               end
               (declared.uniq - BUILTIN_ERRORS).group_by(&:code).each do |code, same|
@@ -86,6 +84,15 @@ module Adornment
                 names = same.map { |k| k.name || k.inspect }.join(", ")
                 problems << "error code #{code.inspect} is used by #{names}; give each its own code"
               end
+            end
+
+            private
+
+            def field_problem(field)
+              return "is reserved (an HTTPError member or an Exception method); rename it" if ErrorSettings::RESERVED.include?(field[:name])
+
+              key = Model::IR.step(field)
+              "has the key #{key.to_s.inspect}, which is the error's own; give it another" if ErrorSettings::RESERVED_KEYS.include?(key)
             end
           end
         end
@@ -141,6 +148,16 @@ module Adornment
             nil
           end
 
+          # What `Raises` asks of an error: a status, and headers of known types.
+          def check_answer(where, error, problems)
+            return problems << "#{where}: ExceptionHandler returns #{error.inspect}, which has no status" unless error.status
+
+            wrong = ErrorSettings.problems(error)
+            return problems.concat(wrong.map { |problem| "#{where}: #{problem}" }) unless wrong.empty?
+
+            Compiler::Outputs.header_spec("#{where}: #{error}", error.headers, problems)
+          end
+
           # The handlers of one `error_handlers:` class (its own and inherited ones), with one
           # instance shared by them.
           def handler_entries(klass, problems)
@@ -158,6 +175,7 @@ module Adornment
             end
             handlers.map do |name, annotation|
               method = instance.method(name)
+              annotation.return_types.each { |error| check_answer("#{label}##{name}", error, problems) }
               Entry.new(exception: annotation.exception, errors: annotation.return_types.freeze,
                         converter: INVOKERS.fetch(method.arity).call(method),
                         location: "#{label}##{name} (#{method.source_location&.join(':')})")
@@ -251,6 +269,9 @@ module Adornment
       # it renders: `openapi_ref(error_class, components)` (a `$ref` to the schema of one error,
       # added to the {OpenAPI::Components}) and `openapi_body(refs)` (the response schema of the
       # errors one status may answer with). The document and the wire come from the same object.
+      #
+      # {ErrorRenderer} answers all of it for a format that states its body and its schema; the
+      # renderers here are such formats.
       module Renderers
         # JSON text of an error body. An error repeats the input it rejects, which may hold what JSON
         # cannot: bytes that are not text are written as U+FFFD, and a number that is not finite
@@ -279,9 +300,17 @@ module Adornment
         end
         FILE = "<file>"
 
+        # A String as UTF-8 text: bytes without an encoding are read as UTF-8, another encoding is
+        # converted, and what is not text is U+FFFD.
+        # @return [String]
+        def self.utf8(text)
+          text = text.dup.force_encoding(Encoding::UTF_8) if text.encoding == Encoding::BINARY
+          text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).scrub
+        end
+
         def self.scrub(value)
           case value
-          when ::String then value.valid_encoding? ? value : value.scrub
+          when ::String then utf8(value)
           when ::Float then value.finite? ? value : value.to_s
           when ::Array then value.map { |item| scrub(item) }
           when ::Hash then value.to_h { |key, item| [scrub(key), scrub(item)] }
@@ -291,8 +320,8 @@ module Adornment
         private_class_method :scrub
 
         # What a renderer object answers. A renderer may also answer `with_casing(casing)` (the
-        # same renderer writing the errors' own fields in an `App[casing:]`, {Casing}); the
-        # built-in ones do.
+        # same renderer writing the errors' own fields in an `App[casing:]`, {Casing}); an
+        # {ErrorRenderer} does.
         INTERFACE = %i[render needs_context? content_type fallback openapi_ref openapi_body].freeze
 
         # @param error [HTTPError]
@@ -307,7 +336,7 @@ module Adornment
         # adornment-api's own format, `application/json`: `{"code", "message"}` plus the error's
         # fields (in the app's casing); `{"detail": [{"loc", "msg", "type", "ctx"}]}` for validation
         # errors and `{"detail": "Not authenticated"}` for a 401.
-        class Default
+        class Default < ErrorRenderer
           # Error class => its body; any other error has {STANDARD}'s.
           BODIES = {
             RequestValidationError => lambda do |error|
@@ -325,30 +354,6 @@ module Adornment
             meta.empty? ? body : body.merge!(meta)
           end
 
-          # @param casing [Symbol, nil] the casing of the errors' own fields ({Casing})
-          def initialize(casing: nil)
-            # From the class's settings: no error is built (or model class compiled) while the gem loads.
-            @fallback = [JSON.generate(code: InternalError.code, message: InternalError.title).freeze].freeze
-            @casing = casing
-            freeze
-          end
-
-          # @param casing [Symbol, nil]
-          # @return [Default] this renderer writing the errors' own fields in `casing`
-          def with_casing(casing) = casing == @casing ? self : self.class.new(casing: casing)
-
-          def content_type = JSON_TYPE
-
-          def render(error, headers, _context = nil)
-            headers["content-type"] = JSON_TYPE
-            [error.status, headers, [Renderers.json(body(error))]]
-          end
-
-          # It never shows where an error is: its bodies have no source.
-          def needs_context?(_error) = false
-
-          def fallback = [500, { "content-type" => JSON_TYPE }, @fallback]
-
           # Error class => how its schema is documented (the components it adds, a `$ref`).
           DOCS = {
             RequestValidationError => lambda do |components|
@@ -358,29 +363,33 @@ module Adornment
             Security::NotAuthenticated => -> (components) { components.add("NotAuthenticated", OpenAPI::NOT_AUTHENTICATED) }
           }.freeze
 
-          # `ErrorOut` for an error without fields; `Error_<code>` with them.
-          def openapi_ref(klass, components)
-            kind = klass.ancestors.find { |mod| DOCS.key?(mod) }
+          # The components of the errors with a body of their own ({DOCS}); `ErrorOut` for an error
+          # without fields; `Error_<code>` with them.
+          def openapi_ref(error_class, components)
+            kind = error_class.ancestors.find { |mod| DOCS.key?(mod) }
             return DOCS.fetch(kind).call(components) if kind
-            return components.add("ErrorOut", OpenAPI::ERROR_OUT) if klass.schema[:fields].empty?
+            return components.add("ErrorOut", OpenAPI::ERROR_OUT) if error_class.schema[:fields].empty?
 
-            fields = components.model_generator(@casing).object(klass, :output)
-            components.add("Error_#{klass.code}",
-                           { "type" => "object", "title" => fields["title"],
-                             "properties" => { "code" => { "const" => klass.code }, "message" => { "type" => "string" } }.merge(fields["properties"]),
-                             "required" => ["code", "message", *fields["required"]] })
+            super
           end
-
-          def openapi_body(refs) = OpenAPI.any_of(refs)
-
-          INSTANCE = new
 
           private
 
-          def body(error)
+          # It never shows where an error is: its bodies have no source.
+          def body(error, _context)
             BODIES.each_pair { |klass, body| return body.call(error) if error.is_a?(klass) }
             STANDARD.call(error, @casing)
           end
+
+          # An error with fields: the class's `code` as a constant, `message`, and the fields next to them.
+          def schema(error_class, fields)
+            own = { "code" => ErrorSettings.text_schema(error_class, :code), "message" => { "type" => "string" } }
+            { "type" => "object", "title" => fields["title"], "properties" => own.merge(fields["properties"]),
+              "required" => ["code", "message", *fields["required"]] }
+          end
+
+          # From the class's settings: no error is built (or model class compiled) while the gem loads.
+          def fallback_body = { code: InternalError.code, message: InternalError.title }
         end
 
         # JSON:API 1.1 error documents, `application/vnd.api+json`: `{"errors": [...]}`, one error
@@ -389,7 +398,7 @@ module Adornment
         # `source` (only when it points at an input of the request: a `pointer` to a value the
         # request body has, a query `parameter` or a `header`) and `meta` (the error's fields; a
         # validation error's `type`, `input` and `ctx`; of the input, what {Renderers.echo} repeats).
-        class JSONAPI
+        class JSONAPI < ErrorRenderer
           # Location => how it is shown as a `source` member (none for path parameters and cookies,
           # nor for a failure of the whole query string, which names no parameter).
           SOURCES = {
@@ -402,35 +411,10 @@ module Adornment
           # @return [String] an RFC 6901 JSON Pointer
           def self.pointer(path) = path.map { |segment| "/#{segment.to_s.gsub('~', '~0').gsub('/', '~1')}" }.join
 
-          # @param casing [Symbol, nil] the casing of the errors' own fields (`meta`, {Casing})
-          def initialize(casing: nil)
-            # From the class's settings: no error is built (or model class compiled) while the gem loads.
-            fallback = { status: InternalError.status.to_s, code: InternalError.code, title: InternalError.title }
-            @fallback = [JSON.generate(errors: [fallback]).freeze].freeze
-            @casing = casing
-            freeze
-          end
-
-          # @param casing [Symbol, nil]
-          # @return [JSONAPI] this renderer writing the errors' own fields in `casing`
-          def with_casing(casing) = casing == @casing ? self : self.class.new(casing: casing)
-
           def content_type = API::JSONAPI::MEDIA_TYPE
 
           # Only an error with a source, or a validation error (its inputs), is shown with one.
           def needs_context?(error) = !error.source.nil? || error.is_a?(RequestValidationError)
-
-          def render(error, headers, context)
-            objects = if error.is_a?(RequestValidationError)
-                        error.details.map { |detail| object(error, detail, source(context.detail_location(detail.loc), context)) }
-                      else
-                        [object(error, nil, context && source(context.location(error.source), context))]
-                      end
-            headers["content-type"] = content_type
-            [error.status, headers, [Renderers.json({ errors: objects })]]
-          end
-
-          def fallback = [500, { "content-type" => content_type }, @fallback]
 
           SOURCE_SCHEMA = { "type" => "object",
                             "properties" => %w[pointer parameter header].to_h { |key| [key, { "type" => "string" }] } }.freeze
@@ -439,34 +423,42 @@ module Adornment
                                                 "ctx" => { "type" => "object" } },
                               "required" => %w[type] }.freeze
 
-          # `Error_<code>`: one error object, with `code` and `title` as constants and the
-          # error's fields as `meta`.
-          def openapi_ref(klass, components)
-            properties = { "status" => { "type" => "string", "const" => klass.status.to_s }, "code" => { "const" => klass.code },
-                           "title" => { "const" => klass.title }, "detail" => { "type" => "string" }, "source" => SOURCE_SCHEMA }
-            meta = if klass <= RequestValidationError then VALIDATION_META
-                   elsif !klass.schema[:fields].empty? then components.model_generator(@casing).object(klass, :output)
-                   end
-            properties["meta"] = meta if meta
-            components.add("Error_#{klass.code}", { "type" => "object", "title" => klass.name&.split("::")&.last || klass.code,
-                                                    "properties" => properties, "required" => ["status", "code", "title", *("meta" if meta)] })
-          end
-
-          def openapi_body(refs)
-            { "type" => "object", "properties" => { "errors" => { "type" => "array", "items" => OpenAPI.any_of(refs) } },
-              "required" => %w[errors] }
-          end
-
-          INSTANCE = new
-
           private
+
+          def body(error, context)
+            objects = if error.is_a?(RequestValidationError)
+                        error.details.map { |detail| object(error, detail, source(context.detail_location(detail.loc), context)) }
+                      else
+                        [object(error, nil, context && source(context.location(error.source), context))]
+                      end
+            { errors: objects }
+          end
+
+          # One error object, with the class's `code` and `title` as constants and the error's fields as `meta`.
+          def schema(error_class, fields)
+            meta = error_class <= RequestValidationError ? VALIDATION_META : fields
+            properties = { "status" => { "type" => "string", "const" => error_class.status.to_s },
+                           "code" => ErrorSettings.text_schema(error_class, :code), "title" => ErrorSettings.text_schema(error_class, :title),
+                           "detail" => { "type" => "string" }, "source" => SOURCE_SCHEMA }
+            properties["meta"] = meta if meta
+            { "type" => "object", "title" => error_class.name&.split("::")&.last || error_class.code,
+              "properties" => properties, "required" => ["status", "code", "title", *("meta" if meta)] }
+          end
+
+          # The document: `errors`, a list of the error objects one status answers with.
+          def envelope(error)
+            { "type" => "object", "properties" => { "errors" => { "type" => "array", "items" => error } }, "required" => %w[errors] }
+          end
+
+          # From the class's settings: no error is built (or model class compiled) while the gem loads.
+          def fallback_body = { errors: [{ status: InternalError.status.to_s, code: InternalError.code, title: InternalError.title }] }
 
           def source(location, context) = location && SOURCES[location.in]&.call(location, context)
 
           # One error object; `detail` is one failed input of a validation error.
           def object(error, detail, source)
             text = detail ? detail.msg : error.detail
-            meta = detail ? validation_meta(detail) : Renderers.meta(error, @casing)
+            meta = detail ? validation_meta(detail) : fields(error)
             out = { status: error.status.to_s, code: error.code, title: error.title }
             out[:detail] = text unless text == error.title
             out[:source] = source if source
@@ -484,6 +476,10 @@ module Adornment
             meta
           end
         end
+
+        # Built once the classes are whole: building a renderer calls its `fallback_body`.
+        Default::INSTANCE = Default.new
+        JSONAPI::INSTANCE = JSONAPI.new
 
         # `App[error_renderer:]` names => renderers.
         BY_NAME = { default: Default::INSTANCE, json_api: JSONAPI::INSTANCE }.freeze

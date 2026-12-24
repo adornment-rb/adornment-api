@@ -205,7 +205,7 @@ module SecurityParametersSpec
     describe "the scope cache key, through dependencies" do
       before do
         stub_const("TOKEN", S::OAuth2PasswordBearer.new(token_url: "/token"))
-        stub_const("Forbidden", Class.new(R::HTTPError) { status 403 })
+        stub_const("Forbidden", Class.new(R::HTTPError[status: 403]))
         stub_const("GRANTS", { "reader" => ["items:read"], "writer" => ["items:read", "items:write"] })
         # takes SecurityScopes: checks the token's grants against the scopes required on its path
         stub_const("ScopeCheck", Class.new do

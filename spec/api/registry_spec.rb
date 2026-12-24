@@ -9,16 +9,11 @@ module RegistrySpec
 
     before do
       stub_const("PlainError", Class.new(StandardError))
-      stub_const("ReservedFieldError", Class.new(R::HTTPError) do
-        status 400
-
+      stub_const("ReservedFieldError", Class.new(R::HTTPError[status: 400]) do
         Field(String)
         attr_reader :detail
       end)
-      stub_const("SameCodeError", Class.new(R::HTTPError) do
-        status 400
-        code "reserved_field"
-      end)
+      stub_const("SameCodeError", Class.new(R::HTTPError[status: 400, code: "reserved_field"]))
     end
 
     it "raises one RegistryError listing every problem, once each" do

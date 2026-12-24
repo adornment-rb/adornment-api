@@ -1,10 +1,7 @@
 # frozen_string_literal: true
 
 module Shop
-  class NotCancellableError < Adornment::API::HTTPError
-    status 409
-    title "Not cancellable"
-
+  class NotCancellableError < Adornment::API::HTTPError[status: 409, title: "Not cancellable", description: "Only a paid order can be cancelled"]
     Field String
     attr_reader :order_status
 

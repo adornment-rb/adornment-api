@@ -9,15 +9,19 @@
 #   validators/     the app's own parameter check (NoBlank)
 #   dto/            requests (validated input) and responses (what is sent back), JSON:API resources
 #   repositories/   the only code that touches the store
-#   services/       the payment provider and the currency converter
-#   dependencies/   who is calling (security schemes, CurrentUser, RequireUser, RequireAdmin), the
-#                   login throttle and read-only mode
+#   services/       the payment provider, the currency converter and Google's token check
+#   dependencies/   who is calling (security schemes, CurrentUser, RequireUser, RequireAdmin,
+#                   GoogleAccount), the login throttle and read-only mode
 #   endpoints/      the operations
 #   shop_app.rb     the app: the endpoints it mounts, its OpenAPI info, app-wide settings
 #
+# What /docs says of a model, a field, a response or an error is its `description:`, beside the
+# declaration; comments are for who reads the code.
+#
 # It is an app of its own (Gemfile): run `bundle install` and `bundle exec rackup` here, and open
 # http://localhost:9292/docs. Seeded users: ann@example.com (admin) and bob@example.com, both
-# with the password "secret".
+# with the password "secret". With GOOGLE_CLIENT_ID set, the Authorize button also signs you in at
+# Google (dependencies/schemes.rb).
 require "securerandom"
 require "rack/unreloader"
 require "adornment/api"
@@ -25,6 +29,9 @@ require "adornment/api"
 module Shop
   VERSION = "1.0.0"
   SESSION_KEY = "shop.session"
+  # The shop's OAuth client at Google, for "Sign in with Google" (POST /auth/google); without it
+  # that sign-in is off. See dependencies/schemes.rb for how to get one.
+  GOOGLE_CLIENT_ID = ENV.fetch("GOOGLE_CLIENT_ID", nil)
 
   # rack-unreloader loads the files; with RACK_ENV=development a changed file is reloaded on the
   # next request.

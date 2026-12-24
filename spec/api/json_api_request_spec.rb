@@ -227,7 +227,7 @@ RSpec.describe "JSON:API request documents" do
     expect(endpoint.annotated_with(Adornment::API::Get).keys).to eq([:show])
   end
 
-  describe "Output OneOf[JSONAPI[...], JSONAPI[...]]" do
+  describe "Output AnyOf[JSONAPI[...], JSONAPI[...]]" do
     let(:endpoint) do
       stub_const("FullOffice", resource("office") { |klass| klass.class_eval("Field String\nattr_reader :name\nField String\nattr_reader :hours") })
       stub_const("CompactOffice", resource("office-compact") { |klass| klass.class_eval("Field String\nattr_reader :name") })
@@ -238,7 +238,7 @@ RSpec.describe "JSON:API request documents" do
           attr_accessor :answer
         end
         Get "/views"
-        Output Adornment::API::OneOf[Adornment::API::JSONAPI[[FullOffice]], Adornment::API::JSONAPI[[CompactOffice]]]
+        Output Adornment::API::AnyOf[Adornment::API::JSONAPI[[FullOffice]], Adornment::API::JSONAPI[[CompactOffice]]]
         def index = self.class.answer
       end
     end
@@ -276,7 +276,7 @@ RSpec.describe "JSON:API request documents" do
       endpoint.answer = [{ id: 1 }]
       errors = StringIO.new
       expect(client.get("/views", "rack.errors" => errors).status).to eq(500)
-      expect(errors.string).to include("matches none of 2 OneOf documents")
+      expect(errors.string).to include("matches none of 2 AnyOf documents")
     end
 
     it "documents each of them" do

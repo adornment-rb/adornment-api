@@ -1,14 +1,11 @@
 # frozen_string_literal: true
 
 module Shop
-  class OutOfStockError < Adornment::API::HTTPError
-    status 409
-    title "Out of stock"
-
+  class OutOfStockError < Adornment::API::HTTPError[status: 409, title: "Out of stock", description: "A line asks for more than there are left"]
     Field Integer
     attr_reader :item_id
 
-    Field Integer
+    Field Integer, description: "How many are left"
     attr_reader :available
 
     # `source:` names the input it is about: the line's quantity in the `order:` body (JSON:API

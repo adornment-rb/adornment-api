@@ -156,7 +156,7 @@ module ArchitectureSpec
 
       it "snapshots from mappings when the app is built" do
         stub_const("LateError", Class.new(StandardError))
-        stub_const("LateHTTPError", Class.new(R::HTTPError) { status 503 })
+        stub_const("LateHTTPError", Class.new(R::HTTPError[status: 503]))
         out = self.out
         klass = endpoint("LateEndpoint") do
           Get "/late"

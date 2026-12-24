@@ -7,18 +7,19 @@ module Shop
     include Adornment::API::Endpoint[prefix: "/items", tags: ["Items"]]
 
     Get "/{id}/reviews"
-    Operation summary: "An item's reviews", description: "Newest first."
-    Output [ReviewResponse]
+    Operation summary: "An item's reviews"
+    Output [ReviewResponse], description: "All of them, newest first"
     Raises NotFoundError
     Params id: Path[Integer, ge: 1], items: Dep[ItemRepository], reviews: Dep[ReviewRepository]
     def reviews(id:, items:, reviews:) = reviews.for(items.find!(id))
 
     Post "/{id}/reviews"
-    Operation summary: "Review an item",
-              description: 'Two body parameters, so each is under its name: {"review": {...}, "notify_seller": true}.'
+    Operation summary: "Review an item"
     Output ReviewResponse, status: 201
     Raises NotFoundError
-    Params id: Path[Integer, ge: 1], review: Body[CreateReviewRequest], notify_seller: Body[Boolean, default: false],
+    # Two body parameters, so each is under its name: {"review": {...}, "notify_seller": true}.
+    Params id: Path[Integer, ge: 1], review: Body[CreateReviewRequest],
+           notify_seller: Body[Boolean, default: false, description: "Tell the seller of the review"],
            items: Dep[ItemRepository], reviews: Dep[ReviewRepository], current: Dep[RequireUser]
     def review(id:, review:, notify_seller:, items:, reviews:, current:)
       created = reviews.create(item: items.find!(id), user: current.user, rating: review.rating, text: review.text)
@@ -28,10 +29,11 @@ module Shop
 
     Post "/{id}/reports"
     Operation summary: "Report an item", description: "Posted by an HTML form (urlencoded); no account needed."
-    Output nil, status: 202
+    Output nil, status: 202, description: "Taken: an admin will look at it"
     Raises NotFoundError
     Params id: Path[Integer, ge: 1], reason: Form[String, in: %w[spam counterfeit offensive other]],
-           note: Form[String, default: "", max_length: 500], items: Dep[ItemRepository], reports: Dep[ReportRepository]
+           note: Form[String, default: "", max_length: 500, description: "In your own words"],
+           items: Dep[ItemRepository], reports: Dep[ReportRepository]
     def report(id:, reason:, note:, items:, reports:)
       reports.create(item: items.find!(id), reason: reason, note: note)
       nil

@@ -2,20 +2,18 @@
 
 module Shop
   class PageMetaResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "Where the page is in what was found."]
 
     Field Integer
     attr_reader :page
 
-    Field Integer
+    Field Integer, description: "The most items a page has"
     attr_reader :per_page
 
-    # Items matching the filters, on every page
-    Field Integer
+    Field Integer, description: "Items matching the filters, on every page"
     attr_reader :total
 
-    # The currency of the prices (the `currency` cookie)
-    Field String
+    Field String, description: "The currency of the prices", examples: ["USD"]
     attr_reader :currency
   end
 end

@@ -10,7 +10,7 @@
       "put": {
         "operationId": "admin_read_only",
         "summary": "Turn read-only mode on or off",
-        "description": "While on, writes answer 503. Body: {\"enabled\": true}.",
+        "description": "While on, writes answer 503.",
         "tags": [
           "Admin"
         ],
@@ -43,10 +43,10 @@
         },
         "responses": {
           "204": {
-            "description": "No Content"
+            "description": "Switched"
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -64,7 +64,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "Signed in, but this is for the item's owner or an admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -94,7 +94,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -118,7 +118,6 @@
       "get": {
         "operationId": "admin_reports",
         "summary": "Reported items",
-        "description": "Oldest first.",
         "tags": [
           "Admin"
         ],
@@ -141,7 +140,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "Every report, oldest first",
             "content": {
               "application/json": {
                 "schema": {
@@ -154,7 +153,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -172,7 +171,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "Signed in, but this is for the item's owner or an admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -192,7 +191,90 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "required": true,
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/google": {
+      "post": {
+        "operationId": "auth_google",
+        "summary": "Sign in with Google",
+        "description": "For browsers: sign in at Google first (the Authorize button), then call this with Google's token.",
+        "tags": [
+          "Auth"
+        ],
+        "security": [
+          {
+            "Google": [
+              "openid",
+              "https://www.googleapis.com/auth/userinfo.email"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The user with the Google account's email address, a new customer on the first sign-in; the session cookie is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Shop.UserResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "- `not_authenticated`: Not authenticated\n- `unauthorized`: Not signed in, or the token lacks a scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/NotAuthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorOut"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -216,7 +298,7 @@
       "post": {
         "operationId": "auth_login",
         "summary": "Sign in with a session cookie",
-        "description": "For browsers: sets the session cookie and answers the user.",
+        "description": "For browsers.",
         "tags": [
           "Auth"
         ],
@@ -232,7 +314,7 @@
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The user who signed in; the session cookie is set",
             "content": {
               "application/json": {
                 "schema": {
@@ -242,7 +324,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The email address or the password is wrong",
             "content": {
               "application/json": {
                 "schema": {
@@ -262,7 +344,7 @@
             }
           },
           "429": {
-            "description": "Too Many Requests",
+            "description": "Too many failed sign-ins: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -290,7 +372,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -319,7 +401,7 @@
         ],
         "responses": {
           "204": {
-            "description": "No Content"
+            "description": "Signed out, or was not signed in"
           },
           "500": {
             "description": "Internal Server Error",
@@ -332,7 +414,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -372,7 +454,7 @@
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The token, and the scopes it grants",
             "content": {
               "application/json": {
                 "schema": {
@@ -382,7 +464,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "The email address or the password is wrong",
             "content": {
               "application/json": {
                 "schema": {
@@ -402,7 +484,7 @@
             }
           },
           "429": {
-            "description": "Too Many Requests",
+            "description": "Too many failed sign-ins: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -430,7 +512,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -454,13 +536,12 @@
       "get": {
         "operationId": "catalog_list_brands",
         "summary": "List brands (JSON:API)",
-        "description": "What an item's brand relationship may link to.",
         "tags": [
           "Catalog"
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "What an item's brand relationship may link to, by name",
             "content": {
               "application/vnd.api+json": {
                 "schema": {
@@ -500,7 +581,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -524,7 +605,7 @@
       "get": {
         "operationId": "catalog_index",
         "summary": "List items (JSON:API)",
-        "description": "A page of items (`page[number]`, `page[size]`), described by the document's meta. Reviews are loaded only when included (`?include=reviews.author`); their count and average rating are in each item's meta either way.",
+        "description": "Reviews are loaded only when included (`?include=reviews.author`); their count and average rating are in each item's meta either way.",
         "tags": [
           "Catalog"
         ],
@@ -538,8 +619,10 @@
               "minimum": 1,
               "maximum": 100000,
               "title": "Page[Number]",
+              "description": "The page",
               "default": 1
-            }
+            },
+            "description": "The page"
           },
           {
             "name": "page[size]",
@@ -550,8 +633,10 @@
               "minimum": 1,
               "maximum": 100,
               "title": "Page[Size]",
+              "description": "How many items a page has",
               "default": 20
-            }
+            },
+            "description": "How many items a page has"
           },
           {
             "name": "include",
@@ -627,7 +712,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "A page of items; the document's meta says which",
             "content": {
               "application/vnd.api+json": {
                 "schema": {
@@ -687,7 +772,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -709,7 +794,7 @@
       "post": {
         "operationId": "catalog_create",
         "summary": "Sell an item (JSON:API)",
-        "description": "Attributes in `data.attributes` (`dimensions` is an object). The category, brand and accessories (other items sold with this one) exist already: `data.relationships` links them by type and id (404 for one that does not exist). The variants are new: each is linked under an id of the client's choosing and sent whole in `included`. A repeated `Idempotency-Key` answers with the item the first request created, and creates no other. `include` and `fields[TYPE]` shape the answer as on GET.",
+        "description": "A repeated `Idempotency-Key` creates no other item. `include` and `fields[TYPE]` shape the answer as on GET.",
         "tags": [
           "Catalog"
         ],
@@ -821,18 +906,20 @@
           }
         ],
         "requestBody": {
+          "description": "The attributes are in `data.attributes`. The category, brand and accessories exist already: `data.relationships` links them by type and id. The variants are new: each is linked under an id of your choosing and sent whole in `included`.",
           "required": true,
           "content": {
             "application/vnd.api+json": {
               "schema": {
-                "$ref": "#/components/schemas/Shop.CatalogItemRequestRequestDocument"
+                "$ref": "#/components/schemas/Shop.CatalogItemRequestRequestDocument",
+                "description": "The attributes are in `data.attributes`. The category, brand and accessories exist already: `data.relationships` links them by type and id. The variants are new: each is linked under an id of your choosing and sent whole in `included`."
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "Created",
+            "description": "The item, created by this request or by the first one with its `Idempotency-Key`",
             "content": {
               "application/vnd.api+json": {
                 "schema": {
@@ -860,7 +947,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -878,7 +965,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -898,7 +985,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "A name, email address, slug or SKU is in use already",
             "content": {
               "application/json": {
                 "schema": {
@@ -938,7 +1025,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1071,7 +1158,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -1121,7 +1208,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1143,7 +1230,7 @@
       "put": {
         "operationId": "catalog_replace",
         "summary": "Replace an item (JSON:API)",
-        "description": "Every attribute and relationship is replaced: what the document leaves out takes its default (no stock, no tags, no category, brand, accessories or variants). `data.id` must be the item's id (409 otherwise); an item is not its own accessory (422). Owner or admin.",
+        "description": "Every attribute and relationship is replaced: what the document leaves out takes its default (no stock, no tags, no category, brand, accessories or variants). Owner or admin.",
         "tags": [
           "Catalog"
         ],
@@ -1248,18 +1335,20 @@
           }
         ],
         "requestBody": {
+          "description": "The attributes are in `data.attributes`. The category, brand and accessories exist already: `data.relationships` links them by type and id. The variants are new: each is linked under an id of your choosing and sent whole in `included`.",
           "required": true,
           "content": {
             "application/vnd.api+json": {
               "schema": {
-                "$ref": "#/components/schemas/Shop.ReplaceCatalogItemRequestRequestDocument"
+                "$ref": "#/components/schemas/Shop.ReplaceCatalogItemRequestRequestDocument",
+                "description": "The attributes are in `data.attributes`. The category, brand and accessories exist already: `data.relationships` links them by type and id. The variants are new: each is linked under an id of your choosing and sent whole in `included`."
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The item, replaced",
             "content": {
               "application/vnd.api+json": {
                 "schema": {
@@ -1279,7 +1368,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -1297,7 +1386,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "Signed in, but this is for the item's owner or an admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -1307,7 +1396,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -1327,7 +1416,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "- `taken`: A name, email address, slug or SKU is in use already\n- `id_mismatch`: `data.id` is not the id the URL names",
             "content": {
               "application/json": {
                 "schema": {
@@ -1354,7 +1443,7 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "- `validation_failed`: Unprocessable Content\n- `invalid_relationship`: An item is its own accessory, or a variant is listed twice",
             "content": {
               "application/json": {
                 "schema": {
@@ -1381,7 +1470,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1405,13 +1494,12 @@
       "get": {
         "operationId": "categories_index",
         "summary": "List categories",
-        "description": "All of them, by name; `parent_id` says where each belongs.",
         "tags": [
           "Categories"
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "All of them, by name",
             "content": {
               "application/json": {
                 "schema": {
@@ -1434,7 +1522,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1489,7 +1577,7 @@
         },
         "responses": {
           "201": {
-            "description": "Created",
+            "description": "The category, with the subcategories created with it",
             "content": {
               "application/json": {
                 "schema": {
@@ -1507,7 +1595,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -1525,7 +1613,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "Signed in, but this is for the item's owner or an admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -1535,7 +1623,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "A name, email address, slug or SKU is in use already",
             "content": {
               "application/json": {
                 "schema": {
@@ -1565,7 +1653,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1589,13 +1677,12 @@
       "get": {
         "operationId": "categories_tree",
         "summary": "The category tree",
-        "description": "Top-level categories with their subcategories, recursively.",
         "tags": [
           "Categories"
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The top-level categories, by name",
             "content": {
               "application/json": {
                 "schema": {
@@ -1618,7 +1705,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1669,7 +1756,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -1699,7 +1786,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1729,7 +1816,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The shop is up",
             "content": {
               "application/json": {
                 "schema": {
@@ -1749,7 +1836,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -1773,7 +1860,7 @@
       "get": {
         "operationId": "items_index",
         "summary": "Search items",
-        "description": "Filters, tags (`?tag=a&tag=b`: items with all of them), sorting and pages. Prices are in the `currency` cookie's currency. The X-Request-ID header is echoed (or generated).",
+        "description": "Filters, sorting and pages.",
         "tags": [
           "Items"
         ],
@@ -1782,6 +1869,7 @@
             "name": "q",
             "in": "query",
             "required": false,
+            "description": "Part of the name, in any case",
             "schema": {
               "type": [
                 "string",
@@ -1789,6 +1877,7 @@
               ],
               "maxLength": 100,
               "title": "Q",
+              "description": "Part of the name, in any case",
               "default": null
             }
           },
@@ -1796,12 +1885,14 @@
             "name": "category_id",
             "in": "query",
             "required": false,
+            "description": "Items of this category, not of its subcategories",
             "schema": {
               "type": [
                 "integer",
                 "null"
               ],
               "title": "Category Id",
+              "description": "Items of this category, not of its subcategories",
               "default": null
             }
           },
@@ -1809,6 +1900,7 @@
             "name": "min_price",
             "in": "query",
             "required": false,
+            "description": "In USD, whatever the `currency` cookie says",
             "schema": {
               "type": [
                 "number",
@@ -1816,6 +1908,7 @@
               ],
               "minimum": 0,
               "title": "Min Price",
+              "description": "In USD, whatever the `currency` cookie says",
               "default": null
             }
           },
@@ -1823,6 +1916,7 @@
             "name": "max_price",
             "in": "query",
             "required": false,
+            "description": "In USD, whatever the `currency` cookie says",
             "schema": {
               "type": [
                 "number",
@@ -1830,6 +1924,7 @@
               ],
               "minimum": 0,
               "title": "Max Price",
+              "description": "In USD, whatever the `currency` cookie says",
               "default": null
             }
           },
@@ -1837,6 +1932,7 @@
             "name": "sort",
             "in": "query",
             "required": false,
+            "description": "`-price`: the highest price first",
             "schema": {
               "type": "string",
               "enum": [
@@ -1846,6 +1942,7 @@
                 "-price"
               ],
               "title": "Sort",
+              "description": "`-price`: the highest price first",
               "default": "newest"
             }
           },
@@ -1860,8 +1957,10 @@
               },
               "maxItems": 5,
               "title": "Tag",
+              "description": "Items with all of these: `?tag=a&tag=b`",
               "default": []
-            }
+            },
+            "description": "Items with all of these: `?tag=a&tag=b`"
           },
           {
             "name": "page",
@@ -1898,8 +1997,10 @@
               ],
               "maxLength": 64,
               "title": "X-Request-Id",
+              "description": "Sent back in the response; one is made up without it",
               "default": null
-            }
+            },
+            "description": "Sent back in the response; one is made up without it"
           },
           {
             "name": "currency",
@@ -1913,13 +2014,15 @@
                 "UAH"
               ],
               "title": "Currency",
+              "description": "What prices are shown in",
               "default": "USD"
-            }
+            },
+            "description": "What prices are shown in"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "A page of the items that match; none is no error",
             "content": {
               "application/json": {
                 "schema": {
@@ -1957,7 +2060,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2029,7 +2132,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -2047,7 +2150,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -2057,7 +2160,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "A name, email address, slug or SKU is in use already",
             "content": {
               "application/json": {
                 "schema": {
@@ -2087,7 +2190,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2116,7 +2219,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "A line of column names, then a line for each item",
             "content": {
               "text/csv": {
                 "schema": {
@@ -2137,7 +2240,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2161,7 +2264,6 @@
       "get": {
         "operationId": "items_show",
         "summary": "Show an item",
-        "description": "With an ETag: send it back in If-None-Match and an unchanged item answers 304, without a body.",
         "tags": [
           "Items"
         ],
@@ -2192,7 +2294,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The item. Send its `ETag` in `If-None-Match` the next time.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2210,7 +2312,7 @@
             }
           },
           "304": {
-            "description": "Not Modified",
+            "description": "The item is as it was when you got this `ETag`",
             "headers": {
               "ETag": {
                 "required": true,
@@ -2221,7 +2323,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -2251,7 +2353,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2308,10 +2410,10 @@
         ],
         "responses": {
           "204": {
-            "description": "No Content"
+            "description": "Removed"
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -2329,7 +2431,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "Signed in, but this is for the item's owner or an admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -2339,7 +2441,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -2369,7 +2471,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2391,7 +2493,7 @@
       "patch": {
         "operationId": "items_update",
         "summary": "Change an item",
-        "description": "Only the fields sent change. Owner or admin.",
+        "description": "Owner or admin.",
         "tags": [
           "Items"
         ],
@@ -2436,7 +2538,7 @@
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The item, changed",
             "content": {
               "application/json": {
                 "schema": {
@@ -2446,7 +2548,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -2464,7 +2566,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "Signed in, but this is for the item's owner or an admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -2474,7 +2576,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -2484,7 +2586,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "A name, email address, slug or SKU is in use already",
             "content": {
               "application/json": {
                 "schema": {
@@ -2514,7 +2616,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2538,7 +2640,7 @@
       "put": {
         "operationId": "items_upload_image",
         "summary": "Upload an item's image",
-        "description": "PNG, JPEG or WebP, as multipart/form-data. Owner or admin.",
+        "description": "PNG, JPEG or WebP. Owner or admin.",
         "tags": [
           "Items"
         ],
@@ -2583,7 +2685,7 @@
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The image; it replaces the one before",
             "content": {
               "application/json": {
                 "schema": {
@@ -2593,7 +2695,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -2611,7 +2713,7 @@
             }
           },
           "403": {
-            "description": "Forbidden",
+            "description": "Signed in, but this is for the item's owner or an admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -2621,7 +2723,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -2631,7 +2733,7 @@
             }
           },
           "415": {
-            "description": "Unsupported Media Type",
+            "description": "Not a PNG, JPEG or WebP image",
             "content": {
               "application/json": {
                 "schema": {
@@ -2661,7 +2763,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2703,7 +2805,7 @@
         ],
         "responses": {
           "301": {
-            "description": "Moved Permanently",
+            "description": "To `/items/{id}`",
             "headers": {
               "Location": {
                 "required": true,
@@ -2734,7 +2836,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2786,10 +2888,10 @@
         },
         "responses": {
           "202": {
-            "description": "Accepted"
+            "description": "Taken: an admin will look at it"
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -2819,7 +2921,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2843,7 +2945,6 @@
       "get": {
         "operationId": "items_reviews",
         "summary": "An item's reviews",
-        "description": "Newest first.",
         "tags": [
           "Items"
         ],
@@ -2861,7 +2962,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "All of them, newest first",
             "content": {
               "application/json": {
                 "schema": {
@@ -2874,7 +2975,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -2904,7 +3005,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2926,7 +3027,6 @@
       "post": {
         "operationId": "items_review",
         "summary": "Review an item",
-        "description": "Two body parameters, so each is under its name: {\"review\": {...}, \"notify_seller\": true}.",
         "tags": [
           "Items"
         ],
@@ -2975,7 +3075,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -2993,7 +3093,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -3023,7 +3123,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3054,7 +3154,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The shop is up",
             "content": {
               "application/json": {
                 "schema": {
@@ -3074,7 +3174,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3098,7 +3198,6 @@
       "get": {
         "operationId": "orders_index",
         "summary": "Your orders",
-        "description": "Newest first.",
         "tags": [
           "Orders"
         ],
@@ -3121,7 +3220,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "All of them, newest first",
             "content": {
               "application/json": {
                 "schema": {
@@ -3134,7 +3233,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -3162,7 +3261,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3217,7 +3316,7 @@
         },
         "responses": {
           "201": {
-            "description": "Created",
+            "description": "The order, paid",
             "content": {
               "application/json": {
                 "schema": {
@@ -3235,7 +3334,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -3253,7 +3352,7 @@
             }
           },
           "402": {
-            "description": "Payment Required",
+            "description": "Nothing was charged: use another payment method",
             "content": {
               "application/json": {
                 "schema": {
@@ -3263,7 +3362,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -3273,7 +3372,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "A line asks for more than there are left",
             "content": {
               "application/json": {
                 "schema": {
@@ -3303,7 +3402,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3327,7 +3426,7 @@
       "post": {
         "operationId": "orders_quote",
         "summary": "Price a cart",
-        "description": "Nothing is charged or reserved. The body is {\"items\": [...]}.",
+        "description": "Nothing is charged or reserved.",
         "tags": [
           "Orders"
         ],
@@ -3343,7 +3442,7 @@
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "What the cart costs now",
             "content": {
               "application/json": {
                 "schema": {
@@ -3353,7 +3452,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -3383,7 +3482,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3451,7 +3550,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -3469,7 +3568,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -3499,7 +3598,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3523,7 +3622,6 @@
       "post": {
         "operationId": "orders_cancel",
         "summary": "Cancel an order",
-        "description": "Paid orders only; the stock goes back.",
         "tags": [
           "Orders"
         ],
@@ -3558,7 +3656,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The order, cancelled; its items are back in stock",
             "content": {
               "application/json": {
                 "schema": {
@@ -3568,7 +3666,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -3586,7 +3684,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -3596,7 +3694,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "Only a paid order can be cancelled",
             "content": {
               "application/json": {
                 "schema": {
@@ -3626,7 +3724,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3650,7 +3748,6 @@
       "put": {
         "operationId": "preferences_currency",
         "summary": "Choose the currency prices are shown in",
-        "description": "Sets the `currency` cookie.",
         "tags": [
           "Preferences"
         ],
@@ -3666,7 +3763,7 @@
         },
         "responses": {
           "204": {
-            "description": "No Content"
+            "description": "The `currency` cookie is set"
           },
           "422": {
             "description": "Validation Error",
@@ -3689,7 +3786,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3713,7 +3810,6 @@
       "post": {
         "operationId": "users_register",
         "summary": "Register",
-        "description": "Creates a customer account; sign in afterwards.",
         "tags": [
           "Users"
         ],
@@ -3729,7 +3825,7 @@
         },
         "responses": {
           "201": {
-            "description": "Created",
+            "description": "The account; sign in to use it",
             "content": {
               "application/json": {
                 "schema": {
@@ -3739,7 +3835,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "A name, email address, slug or SKU is in use already",
             "content": {
               "application/json": {
                 "schema": {
@@ -3769,7 +3865,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3819,7 +3915,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -3847,7 +3943,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3869,7 +3965,6 @@
       "patch": {
         "operationId": "users_update_me",
         "summary": "Change your profile",
-        "description": "Only the fields sent change; `addresses` replaces them all.",
         "tags": [
           "Users"
         ],
@@ -3896,7 +3991,7 @@
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The account, changed",
             "content": {
               "application/json": {
                 "schema": {
@@ -3906,7 +4001,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -3944,7 +4039,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3968,7 +4063,6 @@
       "get": {
         "operationId": "users_show",
         "summary": "Show a user",
-        "description": "The user themself and admins see the whole account; others its public part.",
         "tags": [
           "Users"
         ],
@@ -3997,7 +4091,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The whole account for the user themself and admins, its public part for others",
             "content": {
               "application/json": {
                 "schema": {
@@ -4014,7 +4108,7 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Not signed in, or the token lacks a scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -4032,7 +4126,7 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "Something the request names does not exist",
             "content": {
               "application/json": {
                 "schema": {
@@ -4062,7 +4156,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "The shop is read-only, or a provider it asks fails: try again after `Retry-After` seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -4091,7 +4185,10 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "title": "Enabled"
+            "title": "Enabled",
+            "examples": [
+              true
+            ]
           }
         },
         "required": [
@@ -4166,6 +4263,7 @@
             "type": "string",
             "maxLength": 500,
             "title": "Note",
+            "description": "In your own words",
             "default": ""
           }
         },
@@ -4183,6 +4281,7 @@
           "notify_seller": {
             "type": "boolean",
             "title": "Notify Seller",
+            "description": "Tell the seller of the review",
             "default": false
           }
         },
@@ -4206,6 +4305,7 @@
             ],
             "maxLength": 200,
             "title": "Alt",
+            "description": "What it shows",
             "default": null
           }
         },
@@ -4224,7 +4324,8 @@
             },
             "minItems": 1,
             "maxItems": 20,
-            "title": "Items"
+            "title": "Items",
+            "description": "The cart"
           }
         },
         "required": [
@@ -4242,7 +4343,10 @@
               "EUR",
               "UAH"
             ],
-            "title": "Currency"
+            "title": "Currency",
+            "examples": [
+              "EUR"
+            ]
           }
         },
         "required": [
@@ -4276,7 +4380,10 @@
           },
           "relationship": {
             "type": "string",
-            "title": "Relationship"
+            "title": "Relationship",
+            "examples": [
+              "accessories"
+            ]
           }
         },
         "required": [
@@ -4318,7 +4425,11 @@
           },
           "resource": {
             "type": "string",
-            "title": "Resource"
+            "title": "Resource",
+            "description": "What does not exist",
+            "examples": [
+              "item"
+            ]
           }
         },
         "required": [
@@ -4343,7 +4454,8 @@
           },
           "available": {
             "type": "integer",
-            "title": "Available"
+            "title": "Available",
+            "description": "How many are left"
           }
         },
         "required": [
@@ -4365,7 +4477,8 @@
           },
           "value": {
             "type": "string",
-            "title": "Value"
+            "title": "Value",
+            "description": "What is in use"
           }
         },
         "required": [
@@ -4386,7 +4499,11 @@
           },
           "content_type": {
             "type": "string",
-            "title": "Content Type"
+            "title": "Content Type",
+            "description": "What was sent",
+            "examples": [
+              "image/gif"
+            ]
           }
         },
         "required": [
@@ -4411,26 +4528,51 @@
           "detail"
         ]
       },
+      "NotAuthenticated": {
+        "type": "object",
+        "title": "NotAuthenticated",
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ]
+      },
       "Shop.AddressRequest": {
         "type": "object",
         "title": "AddressRequest",
+        "description": "A postal address.",
         "properties": {
           "line1": {
             "type": "string",
             "minLength": 1,
             "maxLength": 100,
-            "title": "Line1"
+            "title": "Line1",
+            "description": "Street and house number",
+            "examples": [
+              "1 Main St"
+            ]
           },
           "city": {
             "type": "string",
             "minLength": 1,
             "maxLength": 60,
-            "title": "City"
+            "title": "City",
+            "examples": [
+              "Kyiv"
+            ]
           },
           "zip": {
             "type": "string",
             "pattern": "^\\d{5}$",
-            "title": "Zip"
+            "title": "Zip",
+            "description": "Five digits",
+            "examples": [
+              "01001"
+            ]
           }
         },
         "required": [
@@ -4443,10 +4585,12 @@
       "Shop.AddressResponse": {
         "type": "object",
         "title": "AddressResponse",
+        "description": "A postal address.",
         "properties": {
           "line1": {
             "type": "string",
-            "title": "Line1"
+            "title": "Line1",
+            "description": "Street and house number"
           },
           "city": {
             "type": "string",
@@ -4486,6 +4630,7 @@
       "Shop.CatalogBrandResponseResource": {
         "type": "object",
         "title": "CatalogBrandResponseResource",
+        "description": "A maker of items.",
         "properties": {
           "type": {
             "const": "brands"
@@ -4502,7 +4647,11 @@
               },
               "country": {
                 "type": "string",
-                "title": "Country"
+                "title": "Country",
+                "description": "ISO 3166 country code",
+                "examples": [
+                  "DE"
+                ]
               }
             },
             "additionalProperties": false
@@ -4517,6 +4666,7 @@
       "Shop.CatalogCategoryResponseResource": {
         "type": "object",
         "title": "CatalogCategoryResponseResource",
+        "description": "A category of the catalogue.",
         "properties": {
           "type": {
             "const": "categories"
@@ -4533,7 +4683,11 @@
               },
               "slug": {
                 "type": "string",
-                "title": "Slug"
+                "title": "Slug",
+                "description": "Its name in URLs",
+                "examples": [
+                  "lighting"
+                ]
               }
             },
             "additionalProperties": false
@@ -4543,6 +4697,7 @@
             "properties": {
               "parent": {
                 "type": "object",
+                "description": "The category it belongs to; null for a top-level one",
                 "properties": {
                   "data": {
                     "anyOf": [
@@ -4585,6 +4740,7 @@
       "Shop.CatalogItemMetaResponse": {
         "type": "object",
         "title": "CatalogItemMetaResponse",
+        "description": "The item's review summary, whether or not its reviews are included.",
         "properties": {
           "review-count": {
             "type": "integer",
@@ -4595,7 +4751,11 @@
               "number",
               "null"
             ],
-            "title": "Average Rating"
+            "title": "Average Rating",
+            "description": "1 to 5; null without a review",
+            "examples": [
+              4.5
+            ]
           }
         },
         "required": [
@@ -4619,6 +4779,7 @@
                   "null"
                 ],
                 "title": "Id",
+                "description": "Not used: the shop gives the item its id",
                 "default": null
               },
               "attributes": {
@@ -4628,17 +4789,29 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 120,
-                    "title": "Name"
+                    "title": "Name",
+                    "description": "Unique in the catalogue, in any case",
+                    "examples": [
+                      "Floor lamp"
+                    ]
                   },
                   "price": {
                     "type": "number",
                     "exclusiveMinimum": 0,
-                    "title": "Price"
+                    "title": "Price",
+                    "description": "In USD",
+                    "examples": [
+                      59.9
+                    ]
                   },
                   "stock": {
                     "type": "integer",
                     "minimum": 0,
                     "title": "Stock",
+                    "description": "How many there are to sell",
+                    "examples": [
+                      5
+                    ],
                     "default": 0
                   },
                   "tags": {
@@ -4649,6 +4822,12 @@
                     },
                     "maxItems": 10,
                     "title": "Tags",
+                    "examples": [
+                      [
+                        "lamp",
+                        "led"
+                      ]
+                    ],
                     "default": []
                   },
                   "description": {
@@ -4658,6 +4837,9 @@
                     ],
                     "maxLength": 2000,
                     "title": "Description",
+                    "examples": [
+                      "A dimmable LED lamp."
+                    ],
                     "default": null
                   },
                   "condition": {
@@ -4677,6 +4859,10 @@
                     ],
                     "pattern": "^[A-Z0-9][A-Z0-9-]{2,31}$",
                     "title": "Sku",
+                    "description": "The seller's own stock-keeping unit, unique in the catalogue",
+                    "examples": [
+                      "LMN-FLOOR-1"
+                    ],
                     "default": null
                   },
                   "dimensions": {
@@ -4689,6 +4875,7 @@
                       }
                     ],
                     "title": "Dimensions",
+                    "description": "The item's package",
                     "default": null
                   },
                   "available-from": {
@@ -4698,6 +4885,10 @@
                     ],
                     "format": "date",
                     "title": "Available From",
+                    "description": "For preorders: the first day the item ships",
+                    "examples": [
+                      "2027-03-01"
+                    ],
                     "default": null
                   }
                 },
@@ -4737,7 +4928,8 @@
                     },
                     "required": [
                       "data"
-                    ]
+                    ],
+                    "description": "The category it is listed in"
                   },
                   "brand": {
                     "type": "object",
@@ -4767,7 +4959,8 @@
                     },
                     "required": [
                       "data"
-                    ]
+                    ],
+                    "description": "Its maker"
                   },
                   "accessories": {
                     "type": "object",
@@ -4793,7 +4986,8 @@
                     },
                     "required": [
                       "data"
-                    ]
+                    ],
+                    "description": "Other items sold with this one"
                   },
                   "variants": {
                     "type": "object",
@@ -4820,7 +5014,7 @@
                     "required": [
                       "data"
                     ],
-                    "description": "A linked resource is read from `included`; one that is not there is read from its id alone. `variants` requires `color`: include each resource linked here."
+                    "description": "The colours and sizes it comes in, created with it\n\nA linked resource is read from `included`; one that is not there is read from its id alone. `variants` requires `color`: include each resource linked here."
                   }
                 }
               }
@@ -4828,7 +5022,8 @@
             "required": [
               "type",
               "attributes"
-            ]
+            ],
+            "description": "An item to sell."
           },
           "included": {
             "type": "array",
@@ -4934,6 +5129,7 @@
       "Shop.CatalogItemResponseResource": {
         "type": "object",
         "title": "CatalogItemResponseResource",
+        "description": "An item on sale.",
         "properties": {
           "type": {
             "const": "items"
@@ -4950,11 +5146,13 @@
               },
               "price": {
                 "type": "number",
-                "title": "Price"
+                "title": "Price",
+                "description": "In USD"
               },
               "stock": {
                 "type": "integer",
-                "title": "Stock"
+                "title": "Stock",
+                "description": "How many are left"
               },
               "tags": {
                 "type": "array",
@@ -4979,7 +5177,11 @@
                   "string",
                   "null"
                 ],
-                "title": "Sku"
+                "title": "Sku",
+                "description": "The seller's own stock-keeping unit",
+                "examples": [
+                  "LMN-DESK-1"
+                ]
               },
               "dimensions": {
                 "anyOf": [
@@ -4990,7 +5192,8 @@
                     "type": "null"
                   }
                 ],
-                "title": "Dimensions"
+                "title": "Dimensions",
+                "description": "The item's package"
               },
               "available-from": {
                 "type": [
@@ -4998,7 +5201,8 @@
                   "null"
                 ],
                 "format": "date",
-                "title": "Available From"
+                "title": "Available From",
+                "description": "For preorders: the first day the item ships"
               }
             },
             "additionalProperties": false
@@ -5008,6 +5212,7 @@
             "properties": {
               "category": {
                 "type": "object",
+                "description": "The category it is listed in",
                 "properties": {
                   "data": {
                     "anyOf": [
@@ -5039,6 +5244,7 @@
               },
               "brand": {
                 "type": "object",
+                "description": "Its maker",
                 "properties": {
                   "data": {
                     "anyOf": [
@@ -5094,6 +5300,7 @@
               },
               "accessories": {
                 "type": "object",
+                "description": "Other items sold with this one; not given for an accessory",
                 "properties": {
                   "data": {
                     "type": "array",
@@ -5121,6 +5328,7 @@
               },
               "variants": {
                 "type": "object",
+                "description": "The colours and sizes it comes in",
                 "properties": {
                   "data": {
                     "type": "array",
@@ -5148,6 +5356,7 @@
               },
               "reviews": {
                 "type": "object",
+                "description": "Newest first; not given for an accessory, nor in a list unless included",
                 "properties": {
                   "data": {
                     "type": "array",
@@ -5190,6 +5399,7 @@
       "Shop.CatalogPageMetaResponse": {
         "type": "object",
         "title": "CatalogPageMetaResponse",
+        "description": "Where the page is in the catalogue.",
         "properties": {
           "page": {
             "type": "integer",
@@ -5197,15 +5407,18 @@
           },
           "per-page": {
             "type": "integer",
-            "title": "Per Page"
+            "title": "Per Page",
+            "description": "The most items a page has"
           },
           "total": {
             "type": "integer",
-            "title": "Total"
+            "title": "Total",
+            "description": "Items on every page"
           },
           "pages": {
             "type": "integer",
-            "title": "Pages"
+            "title": "Pages",
+            "description": "How many pages there are"
           }
         },
         "required": [
@@ -5218,6 +5431,7 @@
       "Shop.CatalogReviewResponseResource": {
         "type": "object",
         "title": "CatalogReviewResponseResource",
+        "description": "A user's review of an item.",
         "properties": {
           "type": {
             "const": "reviews"
@@ -5230,7 +5444,8 @@
             "properties": {
               "rating": {
                 "type": "integer",
-                "title": "Rating"
+                "title": "Rating",
+                "description": "1 to 5"
               },
               "text": {
                 "type": "string",
@@ -5284,6 +5499,7 @@
       "Shop.CatalogUserResponseResource": {
         "type": "object",
         "title": "CatalogUserResponseResource",
+        "description": "A user as the catalogue shows one: an item's seller or a review's author.",
         "properties": {
           "type": {
             "const": "users"
@@ -5311,6 +5527,7 @@
       "Shop.CatalogVariantResponseResource": {
         "type": "object",
         "title": "CatalogVariantResponseResource",
+        "description": "A colour and size an item comes in.",
         "properties": {
           "type": {
             "const": "variants"
@@ -5334,11 +5551,13 @@
               },
               "stock": {
                 "type": "integer",
-                "title": "Stock"
+                "title": "Stock",
+                "description": "How many are left"
               },
               "price": {
                 "type": "number",
-                "title": "Price"
+                "title": "Price",
+                "description": "In USD: its own price, or the item's"
               }
             },
             "additionalProperties": false
@@ -5353,6 +5572,7 @@
       "Shop.CategoryResponse": {
         "type": "object",
         "title": "CategoryResponse",
+        "description": "A category of the catalogue.",
         "properties": {
           "id": {
             "type": "integer",
@@ -5364,14 +5584,19 @@
           },
           "slug": {
             "type": "string",
-            "title": "Slug"
+            "title": "Slug",
+            "description": "Its name in URLs",
+            "examples": [
+              "lighting"
+            ]
           },
           "parent_id": {
             "type": [
               "integer",
               "null"
             ],
-            "title": "Parent Id"
+            "title": "Parent Id",
+            "description": "The category it belongs to; null for a top-level one"
           }
         },
         "required": [
@@ -5384,6 +5609,7 @@
       "Shop.CategoryTreeResponse": {
         "type": "object",
         "title": "CategoryTreeResponse",
+        "description": "A category with its subcategories.",
         "properties": {
           "id": {
             "type": "integer",
@@ -5395,14 +5621,19 @@
           },
           "slug": {
             "type": "string",
-            "title": "Slug"
+            "title": "Slug",
+            "description": "Its name in URLs",
+            "examples": [
+              "lighting"
+            ]
           },
           "children": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Shop.CategoryTreeResponse"
             },
-            "title": "Children"
+            "title": "Children",
+            "description": "Its subcategories, with theirs"
           }
         },
         "required": [
@@ -5415,18 +5646,26 @@
       "Shop.CreateCategoryRequest": {
         "type": "object",
         "title": "CreateCategoryRequest",
+        "description": "A category to create, with its subcategories.",
         "properties": {
           "name": {
             "type": "string",
             "minLength": 1,
             "maxLength": 60,
-            "title": "Name"
+            "title": "Name",
+            "examples": [
+              "Floor lamps"
+            ]
           },
           "slug": {
             "type": "string",
             "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
             "maxLength": 60,
-            "title": "Slug"
+            "title": "Slug",
+            "description": "Its name in URLs, unique: lowercase words joined by `-`",
+            "examples": [
+              "floor-lamps"
+            ]
           },
           "children": {
             "type": "array",
@@ -5434,7 +5673,16 @@
               "$ref": "#/components/schemas/Shop.CreateCategoryRequest"
             },
             "maxItems": 20,
-            "title": "Children"
+            "title": "Children",
+            "description": "Its subcategories, created with it",
+            "examples": [
+              [
+                {
+                  "name": "Reading lamps",
+                  "slug": "reading-lamps"
+                }
+              ]
+            ]
           }
         },
         "required": [
@@ -5446,22 +5694,35 @@
       "Shop.CreateItemRequest": {
         "type": "object",
         "title": "CreateItemRequest",
+        "description": "An item to sell.",
         "properties": {
           "name": {
             "type": "string",
             "minLength": 1,
             "maxLength": 120,
-            "title": "Name"
+            "title": "Name",
+            "description": "Unique in the catalogue, in any case",
+            "examples": [
+              "Floor lamp"
+            ]
           },
           "price": {
             "type": "number",
             "exclusiveMinimum": 0,
-            "title": "Price"
+            "title": "Price",
+            "description": "In USD",
+            "examples": [
+              59.9
+            ]
           },
           "stock": {
             "type": "integer",
             "minimum": 0,
             "title": "Stock",
+            "description": "How many there are to sell",
+            "examples": [
+              5
+            ],
             "default": 0
           },
           "tags": {
@@ -5472,6 +5733,12 @@
             },
             "maxItems": 10,
             "title": "Tags",
+            "examples": [
+              [
+                "lamp",
+                "led"
+              ]
+            ],
             "default": []
           },
           "category_id": {
@@ -5480,6 +5747,10 @@
               "null"
             ],
             "title": "Category Id",
+            "description": "The category it is listed in",
+            "examples": [
+              1
+            ],
             "default": null
           }
         },
@@ -5492,6 +5763,7 @@
       "Shop.CreateOrderRequest": {
         "type": "object",
         "title": "CreateOrderRequest",
+        "description": "What to buy, where to send it and how to pay.",
         "properties": {
           "lines": {
             "type": "array",
@@ -5503,7 +5775,8 @@
             "title": "Lines"
           },
           "shipping_address": {
-            "$ref": "#/components/schemas/Shop.AddressRequest"
+            "$ref": "#/components/schemas/Shop.AddressRequest",
+            "description": "Where the items are sent"
           },
           "billing_address": {
             "anyOf": [
@@ -5515,12 +5788,17 @@
               }
             ],
             "title": "Billing Address",
+            "description": "The shipping address when it is left out or null",
             "default": null
           },
           "payment_method_id": {
             "type": "string",
             "pattern": "^pm_\\w+$",
-            "title": "Payment Method Id"
+            "title": "Payment Method Id",
+            "description": "The payment provider's id of a card. `pm_card_declined` is declined, `pm_card_processing_error` fails at the provider, any other is charged.",
+            "examples": [
+              "pm_card_visa"
+            ]
           }
         },
         "required": [
@@ -5533,17 +5811,25 @@
       "Shop.CreateReviewRequest": {
         "type": "object",
         "title": "CreateReviewRequest",
+        "description": "A review to write.",
         "properties": {
           "rating": {
             "type": "integer",
             "minimum": 1,
             "maximum": 5,
-            "title": "Rating"
+            "title": "Rating",
+            "description": "5 is the best",
+            "examples": [
+              5
+            ]
           },
           "text": {
             "type": "string",
             "maxLength": 2000,
             "title": "Text",
+            "examples": [
+              "Bright, and it dims."
+            ],
             "default": ""
           }
         },
@@ -5555,30 +5841,43 @@
       "Shop.DimensionsRequest": {
         "type": "object",
         "title": "DimensionsRequest",
+        "description": "The size and weight of an item's package.",
         "properties": {
           "width-cm": {
             "type": "number",
             "exclusiveMinimum": 0,
             "maximum": 500,
-            "title": "Width Cm"
+            "title": "Width Cm",
+            "examples": [
+              15.0
+            ]
           },
           "height-cm": {
             "type": "number",
             "exclusiveMinimum": 0,
             "maximum": 500,
-            "title": "Height Cm"
+            "title": "Height Cm",
+            "examples": [
+              45.0
+            ]
           },
           "depth-cm": {
             "type": "number",
             "exclusiveMinimum": 0,
             "maximum": 500,
-            "title": "Depth Cm"
+            "title": "Depth Cm",
+            "examples": [
+              15.0
+            ]
           },
           "weight-g": {
             "type": "integer",
             "exclusiveMinimum": 0,
             "maximum": 100000,
-            "title": "Weight G"
+            "title": "Weight G",
+            "examples": [
+              900
+            ]
           }
         },
         "required": [
@@ -5592,6 +5891,7 @@
       "Shop.DimensionsResponse": {
         "type": "object",
         "title": "DimensionsResponse",
+        "description": "The size and weight of an item's package.",
         "properties": {
           "width-cm": {
             "type": "number",
@@ -5620,14 +5920,20 @@
       "Shop.HealthResponse": {
         "type": "object",
         "title": "HealthResponse",
+        "description": "What a load balancer asks for.",
         "properties": {
           "status": {
             "type": "string",
-            "title": "Status"
+            "title": "Status",
+            "examples": [
+              "ok"
+            ]
           },
           "version": {
             "type": "string",
-            "title": "Version"
+            "title": "Version",
+            "description": "Read `info.version` of /openapi.json instead",
+            "deprecated": true
           }
         },
         "required": [
@@ -5638,6 +5944,7 @@
       "Shop.ImageResponse": {
         "type": "object",
         "title": "ImageResponse",
+        "description": "An item's uploaded image: what is known of it, not the file.",
         "properties": {
           "filename": {
             "type": "string",
@@ -5645,18 +5952,23 @@
           },
           "content_type": {
             "type": "string",
-            "title": "Content Type"
+            "title": "Content Type",
+            "examples": [
+              "image/png"
+            ]
           },
           "size": {
             "type": "integer",
-            "title": "Size"
+            "title": "Size",
+            "description": "In bytes"
           },
           "alt": {
             "type": [
               "string",
               "null"
             ],
-            "title": "Alt"
+            "title": "Alt",
+            "description": "What it shows, for those who cannot see it"
           }
         },
         "required": [
@@ -5669,6 +5981,7 @@
       "Shop.ItemPageResponse": {
         "type": "object",
         "title": "ItemPageResponse",
+        "description": "A page of the items that match a search.",
         "properties": {
           "items": {
             "type": "array",
@@ -5689,6 +6002,7 @@
       "Shop.ItemResponse": {
         "type": "object",
         "title": "ItemResponse",
+        "description": "An item on sale.",
         "properties": {
           "id": {
             "type": "integer",
@@ -5700,11 +6014,13 @@
           },
           "price": {
             "type": "number",
-            "title": "Price"
+            "title": "Price",
+            "description": "In USD; in a search, in the currency its `meta` names"
           },
           "stock": {
             "type": "integer",
-            "title": "Stock"
+            "title": "Stock",
+            "description": "How many are left"
           },
           "tags": {
             "type": "array",
@@ -5718,11 +6034,13 @@
               "integer",
               "null"
             ],
-            "title": "Category Id"
+            "title": "Category Id",
+            "description": "The category it is listed in"
           },
           "owner_id": {
             "type": "integer",
-            "title": "Owner Id"
+            "title": "Owner Id",
+            "description": "The user who sells it"
           },
           "image": {
             "anyOf": [
@@ -5733,7 +6051,8 @@
                 "type": "null"
               }
             ],
-            "title": "Image"
+            "title": "Image",
+            "description": "null until one is uploaded"
           },
           "created_at": {
             "type": "string",
@@ -5756,14 +6075,21 @@
       "Shop.LoginRequest": {
         "type": "object",
         "title": "LoginRequest",
+        "description": "An account's email address and password.",
         "properties": {
           "email": {
             "type": "string",
-            "title": "Email"
+            "title": "Email",
+            "examples": [
+              "ann@example.com"
+            ]
           },
           "password": {
             "type": "string",
-            "title": "Password"
+            "title": "Password",
+            "examples": [
+              "secret"
+            ]
           }
         },
         "required": [
@@ -5775,11 +6101,15 @@
       "Shop.OrderLineRequest": {
         "type": "object",
         "title": "OrderLineRequest",
+        "description": "An item, and how many of it.",
         "properties": {
           "item_id": {
             "type": "integer",
             "minimum": 1,
-            "title": "Item Id"
+            "title": "Item Id",
+            "examples": [
+              1
+            ]
           },
           "quantity": {
             "type": "integer",
@@ -5797,6 +6127,7 @@
       "Shop.OrderLineResponse": {
         "type": "object",
         "title": "OrderLineResponse",
+        "description": "An item, with its price at the time.",
         "properties": {
           "item_id": {
             "type": "integer",
@@ -5808,7 +6139,8 @@
           },
           "unit_price": {
             "type": "number",
-            "title": "Unit Price"
+            "title": "Unit Price",
+            "description": "In USD"
           },
           "quantity": {
             "type": "integer",
@@ -5825,6 +6157,7 @@
       "Shop.OrderResponse": {
         "type": "object",
         "title": "OrderResponse",
+        "description": "An order.",
         "properties": {
           "id": {
             "type": "integer",
@@ -5837,7 +6170,8 @@
               "shipped",
               "cancelled"
             ],
-            "title": "Status"
+            "title": "Status",
+            "description": "Only a `paid` order can be cancelled"
           },
           "lines": {
             "type": "array",
@@ -5848,7 +6182,8 @@
           },
           "total": {
             "type": "number",
-            "title": "Total"
+            "title": "Total",
+            "description": "In USD"
           },
           "shipping_address": {
             "$ref": "#/components/schemas/Shop.AddressResponse"
@@ -5875,6 +6210,7 @@
       "Shop.PageMetaResponse": {
         "type": "object",
         "title": "PageMetaResponse",
+        "description": "Where the page is in what was found.",
         "properties": {
           "page": {
             "type": "integer",
@@ -5882,15 +6218,21 @@
           },
           "per_page": {
             "type": "integer",
-            "title": "Per Page"
+            "title": "Per Page",
+            "description": "The most items a page has"
           },
           "total": {
             "type": "integer",
-            "title": "Total"
+            "title": "Total",
+            "description": "Items matching the filters, on every page"
           },
           "currency": {
             "type": "string",
-            "title": "Currency"
+            "title": "Currency",
+            "description": "The currency of the prices",
+            "examples": [
+              "USD"
+            ]
           }
         },
         "required": [
@@ -5903,6 +6245,7 @@
       "Shop.PublicUserResponse": {
         "type": "object",
         "title": "PublicUserResponse",
+        "description": "A user, as everyone else sees them.",
         "properties": {
           "id": {
             "type": "integer",
@@ -5921,6 +6264,7 @@
       "Shop.QuoteResponse": {
         "type": "object",
         "title": "QuoteResponse",
+        "description": "What an order would cost now.",
         "properties": {
           "lines": {
             "type": "array",
@@ -5931,7 +6275,8 @@
           },
           "total": {
             "type": "number",
-            "title": "Total"
+            "title": "Total",
+            "description": "In USD"
           }
         },
         "required": [
@@ -5942,24 +6287,35 @@
       "Shop.RegisterRequest": {
         "type": "object",
         "title": "RegisterRequest",
+        "description": "A new customer.",
         "properties": {
           "email": {
             "type": "string",
             "pattern": "^[^@\\s]+@[^@\\s]+$",
             "maxLength": 254,
-            "title": "Email"
+            "title": "Email",
+            "description": "Unique, in any case",
+            "examples": [
+              "dan@example.com"
+            ]
           },
           "name": {
             "type": "string",
             "minLength": 1,
             "maxLength": 80,
-            "title": "Name"
+            "title": "Name",
+            "examples": [
+              "Dan"
+            ]
           },
           "password": {
             "type": "string",
             "minLength": 8,
             "maxLength": 128,
-            "title": "Password"
+            "title": "Password",
+            "examples": [
+              "correct horse"
+            ]
           }
         },
         "required": [
@@ -5981,7 +6337,11 @@
               },
               "id": {
                 "type": "string",
-                "title": "Id"
+                "title": "Id",
+                "description": "The id the URL names",
+                "examples": [
+                  "1"
+                ]
               },
               "attributes": {
                 "type": "object",
@@ -5990,17 +6350,29 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 120,
-                    "title": "Name"
+                    "title": "Name",
+                    "description": "Unique in the catalogue, in any case",
+                    "examples": [
+                      "Floor lamp"
+                    ]
                   },
                   "price": {
                     "type": "number",
                     "exclusiveMinimum": 0,
-                    "title": "Price"
+                    "title": "Price",
+                    "description": "In USD",
+                    "examples": [
+                      59.9
+                    ]
                   },
                   "stock": {
                     "type": "integer",
                     "minimum": 0,
                     "title": "Stock",
+                    "description": "How many there are to sell",
+                    "examples": [
+                      5
+                    ],
                     "default": 0
                   },
                   "tags": {
@@ -6011,6 +6383,12 @@
                     },
                     "maxItems": 10,
                     "title": "Tags",
+                    "examples": [
+                      [
+                        "lamp",
+                        "led"
+                      ]
+                    ],
                     "default": []
                   },
                   "description": {
@@ -6020,6 +6398,9 @@
                     ],
                     "maxLength": 2000,
                     "title": "Description",
+                    "examples": [
+                      "A dimmable LED lamp."
+                    ],
                     "default": null
                   },
                   "condition": {
@@ -6039,6 +6420,10 @@
                     ],
                     "pattern": "^[A-Z0-9][A-Z0-9-]{2,31}$",
                     "title": "Sku",
+                    "description": "The seller's own stock-keeping unit, unique in the catalogue",
+                    "examples": [
+                      "LMN-FLOOR-1"
+                    ],
                     "default": null
                   },
                   "dimensions": {
@@ -6051,6 +6436,7 @@
                       }
                     ],
                     "title": "Dimensions",
+                    "description": "The item's package",
                     "default": null
                   },
                   "available-from": {
@@ -6060,6 +6446,10 @@
                     ],
                     "format": "date",
                     "title": "Available From",
+                    "description": "For preorders: the first day the item ships",
+                    "examples": [
+                      "2027-03-01"
+                    ],
                     "default": null
                   }
                 },
@@ -6099,7 +6489,8 @@
                     },
                     "required": [
                       "data"
-                    ]
+                    ],
+                    "description": "The category it is listed in"
                   },
                   "brand": {
                     "type": "object",
@@ -6129,7 +6520,8 @@
                     },
                     "required": [
                       "data"
-                    ]
+                    ],
+                    "description": "Its maker"
                   },
                   "accessories": {
                     "type": "object",
@@ -6155,7 +6547,8 @@
                     },
                     "required": [
                       "data"
-                    ]
+                    ],
+                    "description": "Other items sold with this one"
                   },
                   "variants": {
                     "type": "object",
@@ -6182,7 +6575,7 @@
                     "required": [
                       "data"
                     ],
-                    "description": "A linked resource is read from `included`; one that is not there is read from its id alone. `variants` requires `color`: include each resource linked here."
+                    "description": "The colours and sizes it comes in, created with it\n\nA linked resource is read from `included`; one that is not there is read from its id alone. `variants` requires `color`: include each resource linked here."
                   }
                 }
               }
@@ -6191,7 +6584,8 @@
               "type",
               "id",
               "attributes"
-            ]
+            ],
+            "description": "The whole item: what is left out takes its default."
           },
           "included": {
             "type": "array",
@@ -6207,6 +6601,7 @@
       "Shop.ReportResponse": {
         "type": "object",
         "title": "ReportResponse",
+        "description": "What a visitor reports about an item.",
         "properties": {
           "id": {
             "type": "integer",
@@ -6222,7 +6617,8 @@
           },
           "note": {
             "type": "string",
-            "title": "Note"
+            "title": "Note",
+            "description": "In the visitor's words; may be empty"
           },
           "created_at": {
             "type": "string",
@@ -6241,6 +6637,7 @@
       "Shop.ReviewResponse": {
         "type": "object",
         "title": "ReviewResponse",
+        "description": "A user's review of an item.",
         "properties": {
           "id": {
             "type": "integer",
@@ -6252,11 +6649,13 @@
           },
           "user_id": {
             "type": "integer",
-            "title": "User Id"
+            "title": "User Id",
+            "description": "Its author"
           },
           "rating": {
             "type": "integer",
-            "title": "Rating"
+            "title": "Rating",
+            "description": "1 to 5"
           },
           "text": {
             "type": "string",
@@ -6280,10 +6679,12 @@
       "Shop.TokenResponse": {
         "type": "object",
         "title": "TokenResponse",
+        "description": "An OAuth2 access token.",
         "properties": {
           "access_token": {
             "type": "string",
-            "title": "Access Token"
+            "title": "Access Token",
+            "description": "Send it as `Authorization: Bearer <token>`"
           },
           "token_type": {
             "type": "string",
@@ -6291,7 +6692,11 @@
           },
           "scope": {
             "type": "string",
-            "title": "Scope"
+            "title": "Scope",
+            "description": "The scopes granted, separated by spaces",
+            "examples": [
+              "items orders"
+            ]
           }
         },
         "required": [
@@ -6303,6 +6708,7 @@
       "Shop.UpdateItemRequest": {
         "type": "object",
         "title": "UpdateItemRequest",
+        "description": "What to change: a field that is left out, or null, keeps its value.",
         "properties": {
           "name": {
             "type": [
@@ -6312,6 +6718,7 @@
             "minLength": 1,
             "maxLength": 120,
             "title": "Name",
+            "description": "Unique in the catalogue, in any case",
             "default": null
           },
           "price": {
@@ -6321,6 +6728,7 @@
             ],
             "exclusiveMinimum": 0,
             "title": "Price",
+            "description": "In USD",
             "default": null
           },
           "stock": {
@@ -6343,6 +6751,7 @@
             },
             "maxItems": 10,
             "title": "Tags",
+            "description": "Replaces them all",
             "default": null
           },
           "category_id": {
@@ -6359,6 +6768,7 @@
       "Shop.UpdateProfileRequest": {
         "type": "object",
         "title": "UpdateProfileRequest",
+        "description": "What to change: a field that is left out, or null, keeps its value.",
         "properties": {
           "name": {
             "type": [
@@ -6379,6 +6789,16 @@
               "$ref": "#/components/schemas/Shop.AddressRequest"
             },
             "title": "Addresses",
+            "description": "By a name of your choosing. Replaces them all.",
+            "examples": [
+              {
+                "home": {
+                  "line1": "1 Main St",
+                  "city": "Kyiv",
+                  "zip": "01001"
+                }
+              }
+            ],
             "default": null
           }
         },
@@ -6387,6 +6807,7 @@
       "Shop.UserResponse": {
         "type": "object",
         "title": "UserResponse",
+        "description": "A user, as they and the admins see them.",
         "properties": {
           "id": {
             "type": "integer",
@@ -6413,7 +6834,8 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/Shop.AddressResponse"
             },
-            "title": "Addresses"
+            "title": "Addresses",
+            "description": "By the name the user gave each, such as `home`"
           }
         },
         "required": [
@@ -6434,7 +6856,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 40,
-            "title": "Id"
+            "title": "Id",
+            "description": "Of your choosing: it pairs the link with this resource. The shop gives the variant its own.",
+            "examples": [
+              "red-m"
+            ]
           },
           "attributes": {
             "type": "object",
@@ -6443,7 +6869,10 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 30,
-                "title": "Color"
+                "title": "Color",
+                "examples": [
+                  "red"
+                ]
               },
               "size": {
                 "anyOf": [
@@ -6468,6 +6897,10 @@
                 "type": "integer",
                 "minimum": 0,
                 "title": "Stock",
+                "description": "How many there are to sell",
+                "examples": [
+                  2
+                ],
                 "default": 0
               },
               "price": {
@@ -6477,6 +6910,7 @@
                 ],
                 "exclusiveMinimum": 0,
                 "title": "Price",
+                "description": "In USD; the item's price when it is left out",
                 "default": null
               }
             },
@@ -6490,7 +6924,8 @@
           "id",
           "attributes"
         ],
-        "title": "VariantRequestRequestResource"
+        "title": "VariantRequestRequestResource",
+        "description": "A colour and size of the item, created with it."
       },
       "ValidationError": {
         "type": "object",
@@ -6542,6 +6977,20 @@
         "description": "A user's API key, for scripts",
         "in": "header",
         "name": "X-API-Key"
+      },
+      "Google": {
+        "type": "oauth2",
+        "description": "Sign in at Google, then call POST /auth/google to get the session cookie",
+        "flows": {
+          "authorizationCode": {
+            "scopes": {
+              "openid": "Know who you are",
+              "https://www.googleapis.com/auth/userinfo.email": "See your email address"
+            },
+            "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+            "tokenUrl": "https://oauth2.googleapis.com/token"
+          }
+        }
       },
       "OAuth2PasswordBearer": {
         "type": "oauth2",

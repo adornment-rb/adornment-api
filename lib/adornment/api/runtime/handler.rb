@@ -32,25 +32,42 @@ module Adornment
           log(env, "adornment-api: #{message}")
         end
 
-        # A strict-mode warning; nothing otherwise.
-        def warning(env, message)
-          log(env, "adornment-api: warning: #{message}") if @strict
+        # A strict-mode warning when the document does not list an error for its action: neither
+        # declared nor built in, or answered with a status of its own.
+        # @param declared [Hash{Class => Outputs::ErrorSpec}] the action's
+        def unlisted(env, error, label, declared)
+          return unless @strict
+
+          klass = error.class
+          reason = if BUILTIN_ERRORS.include?(klass) || declared.key?(klass)
+                     return if error.status == klass.status
+
+                     " with the status #{error.status}, which the document does not list: it has #{klass.status}"
+                   elsif (parent = declared.each_key.find { |each| klass < each })
+                     ", which the document does not list: Raises names its superclass #{parent}"
+                   else
+                     ", which is not declared in Raises"
+                   end
+          log(env, "adornment-api: warning: #{label} raised #{klass}#{reason}")
         end
 
+        # An exception answered with a 500.
         def report(env, error, label)
+          expose(env, error)
           log(env, "adornment-api: #{label}: #{said(error)}")
         end
 
         def unhandled(env, error, label)
           raise error if @strict
 
+          expose(env, error)
           log(env, "adornment-api: #{label}: #{said(error)}#{@registry.unused(error.class)}#{trace(error)}")
         end
 
         # The HTTPError answering an exception that is not one: its registry entry's result, with
         # the exception kept as its origin; an {InternalError} when nothing maps it (strict mode
-        # raises the exception), or when the converter fails or returns an undeclared type
-        # (strict mode raises).
+        # raises the exception), or when the converter fails or gives an undeclared type (strict mode
+        # raises). An HTTPError the converter raises is as good as one it returns.
         # @return [HTTPError]
         def convert(env, error, label)
           entry = @registry.resolve(error.class)
@@ -59,10 +76,17 @@ module Adornment
             return InternalError.new
           end
 
-          result = entry.converter.call(error, env)
+          gave = "returned"
+          begin
+            result = entry.converter.call(error, env)
+          rescue HTTPError => e
+            result = e
+            gave = "raised"
+          end
           unless entry.errors.any? { |type| result.is_a?(type) }
-            violation(env, UndeclaredError, "#{entry.location} returned #{result.class}, declared #{entry.errors.map(&:inspect).join(', ')}; " \
+            violation(env, UndeclaredError, "#{entry.location} #{gave} #{result.class}, declared #{entry.errors.map(&:inspect).join(', ')}; " \
                                             "#{label} raised #{said(error)}#{trace(error)}")
+            expose(env, error)
             return InternalError.new
           end
           result.__api_origin = error
@@ -73,19 +97,22 @@ module Adornment
         rescue *UNHANDLED => e
           raise if @strict
 
+          expose(env, e)
           log(env, "adornment-api: #{label}: #{entry.location} failed on #{error.class}: #{said(e)}#{trace(error)}")
           InternalError.new
         end
 
         # The response for an HTTPError: its headers checked against its `Headers`, then the
-        # renderer's (with an {ErrorContext} only when the renderer reads one); the renderer's 500
-        # when that fails.
+        # renderer's (with an {ErrorContext} only when the renderer reads one), or no body for a
+        # status that never has one; the renderer's 500 when that fails.
         # @param resolver [PointerResolver] the operation's (none for the router's errors)
         # @param header_spec [Outputs::HeaderSpec, nil] the error class's, when the caller has it
         # @return [Array] a Rack response
         def render(env, error, label, resolver = PointerResolver::NONE, header_spec = nil)
           klass = error.class
-          spec = header_spec || BUILTIN_HEADER_SPECS[klass] || Outputs::HeaderSpec.new(klass.headers_spec)
+          raise ResponseValidationError, "#{label} raised #{klass}, which has no status" unless error.status
+
+          spec = header_spec || BUILTIN_HEADER_SPECS[klass] || Outputs::HeaderSpec.new(klass.headers)
           values = error.headers
           if values.empty? && spec.empty? # nothing to check
             headers = Headers.new
@@ -95,6 +122,8 @@ module Adornment
             raise ResponseValidationError, "#{label} raised #{klass} with undeclared header(s) #{undeclared.join(', ')}" unless undeclared.empty?
           end
 
+          return [error.status, headers, Outputs::EMPTY_BODY] if Outputs.bodiless?(error.status)
+
           @renderer.render(error, headers, (ErrorContext.new(env, resolver) if @renderer.needs_context?(error)))
         rescue *UNHANDLED => e
           report(env, e, "#{label} (#{error.class})")
@@ -103,13 +132,19 @@ module Adornment
 
         private
 
+        # Where a middleware around the app finds an exception the app answered with a 500 itself:
+        # the error trackers read this key after the call.
+        def expose(env, error)
+          env["rack.exception"] = error
+        end
+
         def trace(error) = "\n  #{Array(error.backtrace).first(5).join("\n  ")}"
 
         # An exception as one line of the log. Its message may repeat what a client sent: a line
         # break in it would start a line of the client's own, so control characters are written
         # as their escapes (`\n`).
         def said(error)
-          "#{error.class}: #{error.message.to_s.scrub.gsub(/[\p{Cc}\u2028\u2029]/) { |character| character.dump[1..-2] }}"
+          "#{error.class}: #{Renderers.utf8(error.message.to_s).gsub(/[\p{Cc}\u2028\u2029]/) { |character| character.dump[1..-2] }}"
         end
 
         def log(env, message)
@@ -292,14 +327,9 @@ module Adornment
           @reporter.violation(env, UndeclaredHeaderError, "#{@label} set undeclared header(s) #{undeclared.join(', ')}") unless undeclared.empty?
         end
 
-        # An error the action may not raise (neither declared, nor a subclass of a declared one, nor
-        # built in) is a warning in strict mode; it is answered all the same.
         def respond(env, error)
-          klass = error.class
-          unless BUILTIN_ERRORS.include?(klass) || @errors.any? { |declared, _| klass <= declared }
-            @reporter.warning(env, "#{@label} raised #{klass}, which is not declared in Raises")
-          end
-          @reporter.render(env, error, @label, @resolver, @errors[klass]&.header_spec)
+          @reporter.unlisted(env, error, @label, @errors)
+          @reporter.render(env, error, @label, @resolver, @errors[error.class]&.header_spec)
         end
       end
     end

@@ -145,6 +145,76 @@
         }
       }
     },
+    "/items/certificate": {
+      "get": {
+        "operationId": "certificate_items_certificate_get",
+        "tags": [
+          "items"
+        ],
+        "security": [
+          {
+            "OAuth2PasswordBearer": [
+              "items"
+            ],
+            "MutualTLS": []
+          },
+          {
+            "OAuth2PasswordBearer": [
+              "items"
+            ],
+            "MutualTLS": [],
+            "APIKeyQuery": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityFixture.Out"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/NotAuthenticated"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorOut"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/items/client": {
       "get": {
         "operationId": "client_items_client_get",
@@ -1634,6 +1704,10 @@
       "HTTPDigest": {
         "type": "http",
         "scheme": "digest"
+      },
+      "MutualTLS": {
+        "type": "mutualTLS",
+        "description": "A certificate signed by the example CA"
       },
       "OAuth2AuthorizationCodeBearer": {
         "type": "oauth2",

@@ -2,7 +2,7 @@
 
 Read this when contributing to the HTTP layer or investigating how a request is handled.
 For building an application, start with the [API guide](../README.md). See also
-[testing](testing.md), [security](security.md) and [benchmarks](benchmarks.md).
+[testing](testing.md), [errors](errors.md), [security](security.md) and [benchmarks](benchmarks.md).
 
 There are three stages: Ruby loads your declarations, `App.new` checks and prepares them,
 and each request uses the prepared application. A **compiled** object here is an ordinary
@@ -18,21 +18,24 @@ runs objects the compiler built, never reflection or adornment-core.
 ```text
 lib/adornment/api.rb                   entry point: requires, module functions (generate_unique_id, ...)
 lib/adornment/api/
+  builder_options.rb                   the checks of `Endpoint[...]`, `App[...]` and `HTTPError[...]`
   version.rb, http.rb, errors.rb       constants, Headers, reason phrases, error classes, HTTPError (a model) and the built-in errors
   error_handlers.rb                    ExceptionHandler (annotation), ErrorHandlers (handler classes)
+  error_renderer.rb                    ErrorRenderer: the base class of an error format (body, schema), which answers the renderer interface
   types.rb                             Boolean, Optional, List, Any: adornment-model's types under adornment-api names
   schema.rb, model.rb, dry.rb          the schema adapter protocol; ModelAdapter and Caster (parameters through Model::TypeAdapter); the optional dry-rb adapters
   json_api.rb, json_api/               JSON:API documents: resources (JSONAPI::Resource), responses (Writer), requests (RequestAdapter), their OpenAPI components (Schema), media type rules, request selection, JSONAPI::Response
-  annotations.rb                       method annotation types (Get ... Route, Operation, Output, Raises), OneOf, Redirect
+  annotations.rb                       method annotation types (Get ... Route, Operation, Output, Raises), AnyOf, Redirect
   marker.rb                            shared construction, equality, and freezing for parameter markers
   signatures.rb                        reads Params and checks Ruby method signatures
   parameters.rb                        Parameter (value markers' Field base), markers (Path ... SecurityScopes), their shared value rules (Rules), Parameters, UploadFile, Params
   deps.rb                              Deps, Deps[] (dependency classes: Params and Raises above def initialize)
   validation.rb                        the validation plugin protocol
   security.rb, security/               Security (annotation + namespace), the schemes (one file per kind)
-  endpoint.rb                          Endpoint, Endpoint[...], builder option rules
+  endpoint.rb                          Endpoint, Endpoint[...]
   response.rb                          the temporal Response (injected for `Response`)
   app.rb, app/config.rb                App: mounts, stubs, build, call; App::Config (the `App[...]` keys and their checks)
+  app/swagger_ui.rb                    App::SwaggerUI: the Swagger UI settings `App[...]` takes (`swagger_ui_parameters:`, `swagger_ui_init_oauth:`) and their checks
   compiler.rb, compiler/               build time: routes, parameters (adapters.rb: one TypeAdapter per distinct validation), dependencies, outputs, checks
   openapi.rb                           build time: the OpenAPI document
   runtime/                             request time
@@ -44,7 +47,7 @@ lib/adornment/api/
     nodes.rb                           compiled dependency nodes
     outputs.rb                         response bodies, the JSON writer, header checks, declared errors (ErrorSpec)
     locations.rb                       Location, PointerResolver (an error's source => wire location), ErrorContext
-    errors.rb                          ErrorRegistry (from + ExceptionHandler), Renderers (:default, :json_api)
+    errors.rb                          ErrorRegistry (from + ExceptionHandler), Renderers (:default, :json_api: two ErrorRenderer subclasses)
     handler.rb                         Handler (one operation), Reporter (strict vs logging, exception conversion, error rendering)
     docs.rb                            Docs: the OpenAPI document, Swagger UI and OAuth2 redirect pages, and their reserved paths
 ```
@@ -108,7 +111,7 @@ documented public API.
   with `Params`; leaving out `Deps[]` does not bypass signature checks. `Parameters` itself
   only holds constants.
 - `include Endpoint` activates the method annotation types, `Params` included. The module
-  defines no methods and only the constants an endpoint body needs (`OneOf`, `Redirect`, `JSONAPI` and,
+  defines no methods and only the constants an endpoint body needs (`AnyOf`, `Redirect`, `JSONAPI` and,
   through `Parameters`, the markers, `Boolean`, `Optional`, `List`, `Any` and `UploadFile`); configuration
   constants live in `EndpointConfig`, because every constant of an included module is visible in
   the class body.
@@ -157,8 +160,8 @@ declared option; keeping them retained ~0.5 MB more in a 200-route app).
 - **Declaration.** An `HTTPError` subclass is an exception and an adornment-model class
   (`Adornment::Model[frozen: false, extra: :forbid, engine: :plain]`: cold code, so the
   interpreting engine, which builds an app faster than generated code): fields are validated by `new`; the class
-  settings (`status`, `headers`, `code`, `title`) live in one inheritable table; `from` records a
-  mapping on the class. `ExceptionHandler` is a method annotation, checked when it attaches
+  settings are class methods (`status`, `headers`, `code`, `title`): `HTTPError[status: 404]` is a
+  subclass that defines them, so inheritance and overrides are Ruby's; `from` records a mapping on the class. `ExceptionHandler` is a method annotation, checked when it attaches
   (`validate(site)`: types and arity), in classes that include `ErrorHandlers`.
 - **Build.** `ErrorRegistry.build` reads the `ExceptionHandler` methods of the
   `App[error_handlers:]` classes; `close`, once the operations are compiled, adds the `from`
@@ -170,16 +173,23 @@ declared option; keeping them retained ~0.5 MB more in a 200-route app).
   to, handler return types) are compiled then; other error classes are not. The router's 404 and
   405 responses are rendered then too (a request copies the response Array and the headers).
 - **Request.** Only on the error path: an `HTTPError` is rendered; anything else is resolved by
-  walking its class's ancestors in the registry, converted, checked against the entry's declared
-  types (the original kept as `__api_origin`), and rendered; nothing resolves: `InternalError`
-  (strict mode re-raises). Rendering checks the error's declared headers, then calls the renderer
+  walking its class's ancestors in the registry, converted (an `HTTPError` the converter raises counts
+  as returned), checked against the entry's declared types (the original kept as `__api_origin`), and
+  rendered; nothing resolves: `InternalError` (strict mode re-raises). What the app answers with its own
+  500 is left in `env["rack.exception"]` for a middleware. Rendering checks that the error has a status and its declared headers, then
+  (unless the status never has a body) calls the renderer
   with an `ErrorContext` (the operation's frozen `PointerResolver`, the env) only when the renderer
   reads one (`needs_context?`: never for `:default`); a renderer failure is
   answered with the renderer's fixed 500. The success path is unchanged (the rescue clauses cost
   nothing; `spec/api/allocation_spec.rb` pins the allocations of `/ping` and of the other request
   shapes).
 - **Renderers** own the envelope and its OpenAPI description (`openapi_ref`, `openapi_body`), so
-  the document and the wire come from one object.
+  the document and the wire come from one object. `ErrorRenderer` answers that interface for a
+  format that states two things, its `body` and its `schema`: it writes the JSON, keeps the 500
+  of a failed rendering (written when the renderer is built, from the format's body for a plain
+  `InternalError`), names the components (`Error_<code>`) and applies the app's casing to the
+  errors' own fields. The built-in renderers are two such formats; their 500s are written from
+  the class's settings, so loading the gem builds no error.
 
 ## Request
 

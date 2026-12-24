@@ -10,7 +10,7 @@ module BuildersSpec
 
     describe "Endpoint[prefix:, tags:, raises:]" do
       it "prefixes routes, tags operations and declares shared errors" do
-        stub_const("GoneError", Class.new(R::HTTPError) { status 410 })
+        stub_const("GoneError", Class.new(R::HTTPError[status: 410]))
         out = self.out
         klass = Class.new
         stub_const("ReportsEndpoint", klass)

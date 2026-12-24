@@ -2,9 +2,9 @@
 
 module Shop
   class AddressResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "A postal address."]
 
-    Field String
+    Field String, description: "Street and house number"
     attr_reader :line1
 
     Field String

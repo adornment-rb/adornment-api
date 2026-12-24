@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "json_schemer"
+
 # HTTPError as an exception and a model; `from` and `ExceptionHandler` mappings; runtime dispatch.
 #
 # `from` mappings are global (every app built afterwards reads them), so each example maps
@@ -7,9 +9,7 @@
 # Handler classes are listed per app (`error_handlers:`).
 module HTTPErrorSpec
   module Elsewhere
-    class Error < Adornment::API::HTTPError
-      status 400
-
+    class Error < Adornment::API::HTTPError[status: 400]
       Field(Optional[Integer])
       attr_reader :eta
     end
@@ -19,10 +19,7 @@ module HTTPErrorSpec
     let(:out) { Models.build(v: ANY) }
 
     before do
-      stub_const("ItemNotFound", Class.new(R::HTTPError) do
-        status 404
-        code "item_not_found"
-
+      stub_const("ItemNotFound", Class.new(R::HTTPError[status: 404, code: "item_not_found"]) do
         Field(Integer)
         attr_reader :item_id
 
@@ -85,9 +82,7 @@ module HTTPErrorSpec
       end
 
       it "inherits fields and settings, and resolves model types in any namespace" do
-        stub_const("WithEta", Class.new(ItemNotFound) do
-          code "item_not_found_with_eta"
-
+        stub_const("WithEta", Class.new(ItemNotFound[code: "item_not_found_with_eta"]) do
           Field(R::Optional[String], default: nil) # a block body: constants resolve lexically
           attr_reader :eta
         end)
@@ -101,10 +96,70 @@ module HTTPErrorSpec
         expect(ItemNotFound.new(item_id: 1).with_detail("ignored").detail).to eq("Item 1 does not exist") # an override wins
       end
 
-      it "rejects reserved field names when the app is built, naming the field's line" do
-        stub_const("Broken", Class.new(R::HTTPError) do
-          status 400
+      it "takes the text of `raise error, text` as its detail, on a copy that keeps the rest" do
+        stub_const("Sold", Class.new(R::HTTPError[status: 409, headers: { "X-Why" => String }]) do
+          Field(String)
+          attr_reader :sku
+        end)
+        error = Sold.new(sku: "A-1").at(:sku).with_headers("X-Why" => "x")
+        raised = begin
+          raise error, "gone for good"
+        rescue Sold => e
+          e
+        end
+        expect([raised.detail, raised.message, raised.sku, raised.source, raised.headers]).to eq(["gone for good", "gone for good", "A-1", [:sku], { "X-Why" => "x" }])
+        expect([raised.equal?(error), error.detail]).to eq([false, "Conflict"])
+        expect { raise error }.to raise_error(an_object_equal_to(error))
+        expect(body_of(get(app_for(raises: [Sold]) { raise error, "gone for good" }))).to eq("code" => "sold", "message" => "gone for good", "sku" => "A-1")
+      end
 
+      describe "a field with a key: of its own" do
+        before do
+          stub_const("Stock", Class.new do
+            include Adornment::Model[]
+
+            Field(Integer, key: "qtyLeft")
+            attr_reader :quantity
+          end)
+          stub_const("OutOfStock", Class.new(R::HTTPError[status: 409]) do
+            Field(String, key: "itemNumber")
+            attr_reader :sku
+
+            Field(Stock)
+            attr_reader :main_stock
+          end)
+          stub_const("Plain", Class.new(R::ErrorRenderer) do
+            def body(error, _context) = { data: fields(error) }
+            def schema(_error_class, fields) = { type: "object", properties: { data: fields || { type: "object" } }, required: %w[data] }
+          end)
+        end
+
+        it "is written under it, as the document says, in every format and casing" do
+          written = { default: -> (body) { body.except("code", "message") }, json_api: -> (body) { body["errors"][0]["meta"] }, Plain.new => -> (body) { body["data"] } }
+          written.to_a.product([[:declared, "main_stock"], [:camel, "mainStock"]]) do |(format, read), (casing, stock)|
+            app = app_for(raises: [OutOfStock], error_renderer: format, casing: casing) { raise OutOfStock.new(sku: "A-1", main_stock: Stock.new(quantity: 2)) }
+            body = body_of(get(app))
+            expect(read.call(body)).to eq("itemNumber" => "A-1", stock => { "qtyLeft" => 2 })
+            schema = app.openapi.dig("paths", "/x", "get", "responses", "409", "content").values.first["schema"]
+            document = { "$schema" => "https://json-schema.org/draft/2020-12/schema", "components" => app.openapi["components"], **schema }
+            expect(JSONSchemer.schema(document).validate(body).map { |error| error["error"] }).to eq([])
+          end
+        end
+
+        it "may not be written as the error's code or message" do
+          %w[code message].each do |key|
+            stub_const("Broken", Class.new(R::HTTPError[status: 400]) do
+              Field(String, key: key)
+              attr_reader :voucher
+            end)
+            expect(registry_problems { app_for(raises: [Broken]) { { v: 1 } } })
+              .to contain_exactly(a_string_matching(/http_error_spec\.rb:\d+: Broken field voucher has the key "#{key}", which is the error's own; give it another/))
+          end
+        end
+      end
+
+      it "rejects reserved field names when the app is built, naming the field's line" do
+        stub_const("Broken", Class.new(R::HTTPError[status: 400]) do
           Field(String)
           attr_reader :message
         end)
@@ -113,12 +168,98 @@ module HTTPErrorSpec
       end
     end
 
+    describe "settings" do
+      it "are given in brackets, and inherited: a code is the class's own" do
+        stub_const("Missing", Class.new(R::HTTPError[status: 404, code: "nowhere", title: "No such thing", headers: { "X-Why" => String }]))
+        stub_const("Gone", Class.new(Missing[status: 410]))
+        stub_const("Teapot", R::HTTPError[status: 418, code: "short_and_stout"]) # no class body: the brackets' class itself
+        settings = [Missing, Gone, Teapot].map { |error| [error.status, error.code, error.title, error.headers] }
+        expect(settings).to eq([[404, "nowhere", "No such thing", { "X-Why" => String }], [410, "gone", "No such thing", { "X-Why" => String }],
+                                [418, "short_and_stout", "HTTP Error", {}]])
+        expect { raise Gone }.to raise_error(Missing)
+        expect([R::HTTPError.status, R::HTTPError.headers, R::NotFound.title]).to eq([nil, {}, "Not Found"])
+      end
+
+      it "are checked where they are written" do
+        { { status: 99 } => "status: must be an Integer in 100..599, got 99", { code: "" } => "code: must be a non-empty String, got \"\"",
+          { title: :gone } => "title: must be a non-empty String, got :gone",
+          { headers: ["X-Why"] } => "headers: must be a Hash of name => type, got [\"X-Why\"]",
+          { statuss: 404 } => "got unknown key(s) statuss:; allowed: status:, headers:, code:, title:, description:" }.each do |config, message|
+          expect { R::HTTPError[**config] }.to raise_error(ArgumentError, "HTTPError[...] #{message}")
+        end
+        expect { Class.new(R::HTTPError) { status(404) } }.to raise_error(ArgumentError, /given 1, expected 0/)
+      end
+
+      it "may be overridden for a class, with super, and by a subclass's brackets" do
+        stub_const("ShopError", Class.new(R::HTTPError[status: 400]) do
+          def self.code = "shop.#{super}"
+          def self.title = "Shop error #{status}"
+          def self.headers = { "X-Shop" => String }
+
+          def headers = { "X-Shop" => "main" }
+        end)
+        stub_const("SoldOut", Class.new(ShopError[status: 409]))
+        stub_const("Renamed", Class.new(ShopError[code: "renamed", title: "Renamed"]) { def self.status = 422 })
+        app = app_for(raises: [SoldOut, Renamed], error_renderer: :json_api) { raise SoldOut }
+        response = get(app)
+        expect([response.status, response.headers["x-shop"], body_of(response)["errors"][0]])
+          .to eq([409, "main", { "status" => "409", "code" => "shop.sold_out", "title" => "Shop error 409" }])
+        expect([Renamed.status, Renamed.code, Renamed.title]).to eq([422, "renamed", "Renamed"])
+        documented = app.openapi.dig("paths", "/x", "get", "responses")
+        expect([documented.keys, documented["409"]["headers"].keys]).to eq([%w[200 409 422 500], ["X-Shop"]])
+        expect(app.openapi["components"]["schemas"].keys).to include("Error_shop.sold_out", "Error_renamed")
+      end
+
+      it "may be overridden for one error, which the document allows for" do
+        stub_const("Limited", Class.new(R::HTTPError[status: 409]) do
+          Field(Integer)
+          attr_reader :left
+
+          def title = "#{left} left"
+          def code = "limited_#{left}"
+        end)
+        { default: "limited_2", json_api: "2 left" }.each do |format, text|
+          app = app_for(raises: [Limited], error_renderer: format) { raise Limited.new(left: 2) }
+          response = get(app)
+          expect(response.body).to include(text)
+          schema = app.openapi.dig("paths", "/x", "get", "responses", "409", "content").values.first["schema"]
+          document = { "$schema" => "https://json-schema.org/draft/2020-12/schema", "components" => app.openapi["components"], **schema }
+          expect(JSONSchemer.schema(document).validate(body_of(response)).map { |error| error["error"] }).to eq([])
+        end
+      end
+
+      it "answers with an error's own status, which strict mode says the document does not list" do
+        stub_const("Moved", Class.new(R::HTTPError[status: 404]) do
+          Field(R::Boolean)
+          attr_reader :forever
+
+          def status = forever ? 410 : super
+        end)
+        log = { true => StringIO.new, false => StringIO.new }
+        statuses = log.map { |forever, errors| get(app_for(raises: [Moved], strict: true) { raise Moved.new(forever: forever) }, errors).status }
+        expect([statuses, log[false].string]).to eq([[410, 404], ""])
+        expect(log[true].string).to eq("adornment-api: warning: TestEndpoint#x raised Moved with the status 410, which the document does not list: it has 404\n")
+      end
+
+      it "are checked when the app is built, where a class overrides them" do
+        stub_const("Broken", Class.new(R::HTTPError) do
+          def self.status = "404"
+          def self.code = nil
+          def self.title = ""
+          def self.headers = nil
+        end)
+        wrong = ["Broken.status must be an Integer in 100..599, got \"404\"", "Broken.headers must be a Hash of name => type, got nil",
+                 "Broken.code must be a non-empty String, got nil", "Broken.title must be a non-empty String, got \"\""]
+        expect(registry_problems { app_for(raises: [Broken]) { { v: 1 } } }).to match_array(wrong.map { |problem| "TestEndpoint#x: #{problem}" })
+        stub_const("Handlers", Class.new { include Adornment::API::ErrorHandlers }).class_eval { ExceptionHandler(KeyError, Broken); def a(exc) = exc }
+        expect(registry_problems { app_for(error_handlers: [Handlers]) { { v: 1 } } }).to match_array(wrong.map { |problem| "Handlers#a: #{problem}" })
+      end
+    end
+
     describe "from" do
       it "maps a domain exception with a block, splitting out source and detail" do
         stub_const("Orders::OutOfStock", Class.new(StandardError) { def sku = "A-1" })
-        stub_const("OutOfStock", Class.new(R::HTTPError) do
-          status 409
-
+        stub_const("OutOfStock", Class.new(R::HTTPError[status: 409]) do
           Field(String)
           attr_reader :sku
 
@@ -153,8 +294,8 @@ module HTTPErrorSpec
         stub_const("Orders::Closed", Class.new(Orders::Error))
         stub_const("Orders::Sold", Class.new(Orders::Error))
         stub_const("Orders::SoldOut", Class.new(Orders::Sold))
-        stub_const("DomainError", Class.new(R::HTTPError) { status 400; from Orders::Error })
-        stub_const("SoldError", Class.new(R::HTTPError) { status 409; from Orders::Sold })
+        stub_const("DomainError", Class.new(R::HTTPError[status: 400]) { from Orders::Error })
+        stub_const("SoldError", Class.new(R::HTTPError[status: 409]) { from Orders::Sold })
         statuses = [Orders::Closed, Orders::SoldOut, ArgumentError].map do |exception|
           get(app_for(raises: [DomainError, SoldError]) { raise exception }).status
         end
@@ -163,15 +304,32 @@ module HTTPErrorSpec
 
       it "reports one exception mapped twice, with both locations" do
         stub_const("Orders::Twice", Class.new(StandardError))
-        stub_const("A", Class.new(R::HTTPError) { status 409; from Orders::Twice })
-        stub_const("B", Class.new(R::HTTPError) { status 409; from Orders::Twice })
+        stub_const("A", Class.new(R::HTTPError[status: 409]) { from Orders::Twice })
+        stub_const("B", Class.new(R::HTTPError[status: 409]) { from Orders::Twice })
         twice = a_string_matching(/\AOrders::Twice mapped 2 times: A \(.*_spec\.rb:\d+\), B \(.*_spec\.rb:\d+\)\z/)
         expect(registry_problems { app_for(raises: [A, B]) { { v: 1 } } }).to contain_exactly(twice)
         expect(registry_problems { app_for(raises: [Orders::Twice]) { { v: 1 } } }).to contain_exactly(twice) # the exception, named
       end
 
+      it "takes no class it would never answer: an HTTPError, a wrong return value, what is not an error" do
+        own = "is answered by the app itself, never through a mapping (App[error_renderer:] changes its format)"
+        no_error = "is not an exception an app answers (a StandardError, a ScriptError or a SystemStackError)"
+        { ItemNotFound => own, R::NotFound => own, R::RequestValidationError => own, R::ResponseValidationError => own,
+          String => no_error, SystemExit => no_error, Interrupt => no_error, NoMemoryError => no_error }.each do |exception, problem|
+          expect { Class.new(R::HTTPError) { from exception } }.to raise_error(ArgumentError, a_string_including(problem, exception.inspect))
+          expect { Class.new { include Adornment::API::ErrorHandlers }.class_eval { ExceptionHandler(exception, ItemNotFound); def a(exc) = exc } }
+            .to raise_error(Adornment::DefinitionError, a_string_including(problem, exception.inspect))
+        end
+        expect { Class.new(R::HTTPError) { from "text" } }.to raise_error(ArgumentError, "from takes an exception class, got \"text\"")
+        [Exception, StandardError, NotImplementedError, SystemStackError, R::Error, Comparable].each do |exception| # a module: one an exception may include
+          error = Class.new(R::HTTPError)
+          expect { error.from(exception) }.not_to raise_error
+          error.instance_variable_set(:@__api_from, nil)
+        end
+      end
+
       it "takes the mappings of the errors an app declares: another class's from is nothing to it" do
-        stub_const("Unrelated", Class.new(R::HTTPError) { status 402; from ZeroDivisionError })
+        stub_const("Unrelated", Class.new(R::HTTPError[status: 402]) { from ZeroDivisionError })
         errors = StringIO.new
         response = get(app_for { 1 / 0 }, errors)
         expect([response.status, body_of(response)["code"]]).to eq([500, "internal_server_error"])
@@ -183,8 +341,8 @@ module HTTPErrorSpec
 
       it "lets two apps in one process map one exception to different errors" do
         stub_const("Orders::Twice", Class.new(StandardError))
-        stub_const("A", Class.new(R::HTTPError) { status 409; from Orders::Twice })
-        stub_const("B", Class.new(R::HTTPError) { status 410; from Orders::Twice })
+        stub_const("A", Class.new(R::HTTPError[status: 409]) { from Orders::Twice })
+        stub_const("B", Class.new(R::HTTPError[status: 410]) { from Orders::Twice })
         statuses = [[A], [B], []].map { |raises| get(app_for(raises: raises) { raise Orders::Twice }).status }
         expect(statuses).to eq([409, 410, 500])
       end
@@ -200,9 +358,7 @@ module HTTPErrorSpec
 
       it "answers a block that builds an invalid error with a 500 (strict mode raises)" do
         stub_const("Orders::Typo", Class.new(StandardError) { def sku = "A-1" })
-        stub_const("TypoError", Class.new(R::HTTPError) do
-          status 409
-
+        stub_const("TypoError", Class.new(R::HTTPError[status: 409]) do
           Field(String)
           attr_reader :sku
 
@@ -222,9 +378,9 @@ module HTTPErrorSpec
       before do
         stub_const("Billing::RateLimited", Class.new(StandardError) { def retry_in = 30 })
         stub_const("Payments::Declined", Class.new(StandardError) { attr_accessor :retryable })
-        stub_const("TooManyRequests", Class.new(R::HTTPError) { status 429; headers "Retry-After" => Integer })
-        stub_const("CardDeclined", Class.new(R::HTTPError) { status 402 })
-        stub_const("PaymentUnavailable", Class.new(R::HTTPError) { status 402; code "payment_unavailable" })
+        stub_const("TooManyRequests", Class.new(R::HTTPError[status: 429, headers: { "Retry-After" => Integer }]))
+        stub_const("CardDeclined", Class.new(R::HTTPError[status: 402]))
+        stub_const("PaymentUnavailable", Class.new(R::HTTPError[status: 402, code: "payment_unavailable"]))
         stub_const("Handlers", Class.new do
           include Adornment::API::ErrorHandlers
 
@@ -266,9 +422,54 @@ module HTTPErrorSpec
         expect { get(app_for(strict: true) { raise Billing::Odd }) }.to raise_error(R::UndeclaredError, /Handlers#odd .* returned CardDeclined/)
       end
 
+      it "takes a declared error that a handler raises as one it returns, and no other" do
+        stub_const("Billing::Late", Class.new(StandardError))
+        stub_const("Billing::Odd", Class.new(StandardError))
+        Handlers.class_eval do
+          ExceptionHandler(Billing::Late, CardDeclined)
+          def late(_exc) = raise(CardDeclined, "too late")
+
+          ExceptionHandler(Billing::Odd, TooManyRequests)
+          def odd(_exc) = raise(CardDeclined)
+        end
+        [false, true].each do |strict|
+          errors = StringIO.new
+          response = get(app_for(raises: [Billing::Late], strict: strict) { raise Billing::Late }, errors)
+          expect([response.status, body_of(response), errors.string]).to eq([402, { "code" => "card_declined", "message" => "too late" }, ""])
+        end
+
+        errors = StringIO.new
+        expect(get(app_for { raise Billing::Odd, "odd" }, errors).status).to eq(500)
+        expect(errors.string).to include("Handlers#odd (", "raised CardDeclined, declared TooManyRequests", "Billing::Odd: odd")
+        expect { get(app_for(strict: true) { raise Billing::Odd }) }.to raise_error(R::UndeclaredError, /Handlers#odd .* raised CardDeclined/)
+      end
+
+      it "leaves a failed mapping's exception in env[\"rack.exception\"], and nothing for one that answers" do
+        stub_const("Billing::Late", Class.new(StandardError))
+        stub_const("Billing::Odd", Class.new(StandardError))
+        stub_const("Upstream::Down", Class.new(StandardError))
+        stub_const("ServiceUnavailable", Class.new(R::HTTPError[status: 503]))
+        Handlers.class_eval do
+          ExceptionHandler(Billing::Late, CardDeclined)
+          def late(_exc) = raise(KeyError, "a bug in the handler")
+
+          ExceptionHandler(Billing::Odd, TooManyRequests)
+          def odd(_exc) = CardDeclined.new
+
+          ExceptionHandler(Upstream::Down, ServiceUnavailable)
+          def down(_exc) = ServiceUnavailable.new
+        end
+        found = [Billing::Late, Billing::Odd, Upstream::Down].map do |exception|
+          env = Rack::MockRequest.env_for("/x", "rack.errors" => StringIO.new)
+          [app_for { raise exception }.call(env)[0], env["rack.exception"]]
+        end
+        expect(found).to match([[500, an_instance_of(KeyError).and(have_attributes(cause: an_instance_of(Billing::Late)))],
+                                [500, an_instance_of(Billing::Odd)], [503, nil]])
+      end
+
       it "keeps the original exception, and logs it with a server error it is answered with" do
         stub_const("Upstream::Down", Class.new(StandardError))
-        stub_const("ServiceUnavailable", Class.new(R::HTTPError) { status 503 })
+        stub_const("ServiceUnavailable", Class.new(R::HTTPError[status: 503]))
         Handlers.class_eval do
           ExceptionHandler(Upstream::Down, ServiceUnavailable)
           def down(_exc) = ServiceUnavailable.new
@@ -309,6 +510,18 @@ module HTTPErrorSpec
           .to raise_error(Adornment::DefinitionError, /goes in a class that includes Adornment::API::ErrorHandlers/)
       end
 
+      it "reports a return type it could not answer with: no status, a header of an unknown type" do
+        stub_const("NoStatus", Class.new(R::HTTPError))
+        stub_const("BadHeader", Class.new(R::HTTPError[status: 409, headers: { "X-Why" => Hash }]))
+        Handlers.class_eval do
+          ExceptionHandler(Billing::RateLimited, [NoStatus, BadHeader])
+          def rate_limited(_exc) = NoStatus.new
+        end
+        expect(registry_problems { app_for { { v: 1 } } })
+          .to contain_exactly("Handlers#rate_limited: ExceptionHandler returns NoStatus, which has no status",
+                              "Handlers#rate_limited: BadHeader: header X-Why type must be one of String, Integer, Float, got Hash")
+      end
+
       it "reports a handler class that cannot be built without arguments" do
         stub_const("Billing::Unbuilt", Class.new(StandardError))
         stub_const("NeedsArgs", Class.new do
@@ -339,10 +552,10 @@ module HTTPErrorSpec
     describe "compilation" do
       it "compiles the errors the app answers with when it is built, and no other" do
         stub_const("Orders::Late", Class.new(StandardError))
-        stub_const("Declared", Class.new(R::HTTPError) { status 409 })
-        stub_const("MappedTarget", Class.new(R::HTTPError) { status 409; from Orders::Late })
-        stub_const("Unused", Class.new(R::HTTPError) { status 400 })
-        stub_const("UnusedMapped", Class.new(R::HTTPError) { status 400; from Class.new(StandardError) })
+        stub_const("Declared", Class.new(R::HTTPError[status: 409]))
+        stub_const("MappedTarget", Class.new(R::HTTPError[status: 409]) { from Orders::Late })
+        stub_const("Unused", Class.new(R::HTTPError[status: 400]))
+        stub_const("UnusedMapped", Class.new(R::HTTPError[status: 400]) { from Class.new(StandardError) })
         app_for(raises: [Declared, Orders::Late]) { { v: 1 } }
         expect([Declared, MappedTarget, R::NotFound, R::InternalError].map(&:model_compiled?)).to all(be(true))
         expect([Unused, UnusedMapped].map(&:model_compiled?)).to eq([false, false])

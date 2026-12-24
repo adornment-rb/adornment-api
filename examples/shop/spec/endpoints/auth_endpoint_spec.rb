@@ -58,6 +58,95 @@ RSpec.describe Shop::AuthEndpoint do
     end
   end
 
+  describe "POST /auth/google" do
+    def unauthorized(detail) = [401, { "code" => "unauthorized", "message" => detail }]
+
+    it "signs a Google account in with the session cookie, as a new customer the first time" do
+      use_token(google_token("Carol@gmail.com"))
+      post "/auth/google"
+      expect([status, body]).to eq([200, { "id" => 3, "email" => "Carol@gmail.com", "name" => "Carol", "role" => "customer", "addresses" => {} }])
+      expect(last_response.headers["set-cookie"].downcase).to start_with("#{Shop::SESSION_KEY}=")
+      header "Authorization", nil # the session is enough from here on
+      get "/users/me"
+      expect(body["email"]).to eq("Carol@gmail.com")
+      use_token(google_token("carol@gmail.com"))
+      post "/auth/google"
+      expect([body["id"], store.users.size]).to eq([3, 3])
+    end
+
+    it "signs in the user who already has the email address, with their role" do
+      use_token(google_token("ann@example.com"))
+      post "/auth/google"
+      expect(body).to include("id" => 1, "role" => "admin")
+    end
+
+    it "gives an account from Google no password to sign in with" do
+      use_token(google_token("carol@gmail.com"))
+      post "/auth/google"
+      header "Authorization", nil
+      post "/auth/logout"
+      post_json "/auth/login", { email: "carol@gmail.com", password: "" }
+      expect(status).to eq(401)
+    end
+
+    it "refuses a request without a token, and a token Google does not know" do
+      post "/auth/google"
+      expect([status, last_response.headers["www-authenticate"], body]).to eq([401, "Bearer", { "detail" => "Not authenticated" }])
+      use_token("ya29.unknown")
+      post "/auth/google"
+      expect([status, body]).to eq(unauthorized("Not a Google token for this shop"))
+    end
+
+    it "refuses a token Google issued to another app" do
+      use_token(google_token("ann@example.com", aud: "other.apps.googleusercontent.com"))
+      post "/auth/google"
+      expect([status, body]).to eq(unauthorized("Not a Google token for this shop"))
+      get "/users/me"
+      expect(status).to eq(401)
+    end
+
+    it "refuses a token without the scopes, and an email address Google has not verified" do
+      use_token(google_token("ann@example.com", scope: "openid"))
+      post "/auth/google"
+      expect([status, body]).to eq(unauthorized("The token does not grant: https://www.googleapis.com/auth/userinfo.email"))
+      use_token(google_token("ann@example.com", email_verified: "false"))
+      post "/auth/google"
+      expect([status, body]).to eq(unauthorized("Google has not verified this email address"))
+    end
+
+    it "answers 503 with Retry-After when Google cannot be reached" do
+      ShopHelpers::GOOGLE.down = true
+      use_token(google_token("ann@example.com"))
+      post "/auth/google"
+      expect([status, last_response.headers["retry-after"], body["message"]]).to eq([503, "30", "Google could not be reached"])
+    end
+
+    it "is no credential for the shop's other operations" do
+      use_token(google_token("ann@example.com"))
+      get "/users/me"
+      expect(status).to eq(401)
+    end
+
+    it "accepts no token, and asks Google nothing, when the shop has no client at Google" do
+      stub_const("Shop::GOOGLE_CLIENT_ID", nil)
+      ShopHelpers::GOOGLE.down = true # asking would be a 503
+      use_token(google_token("ann@example.com", aud: nil))
+      post "/auth/google"
+      expect([status, body]).to eq(unauthorized("Not a Google token for this shop"))
+    end
+
+    it "tells Swagger UI to sign in at Google as the shop's client, with PKCE" do
+      get "/docs"
+      sent = JSON.parse(last_response.body[/window\.ui\.initOAuth\((.*?)\);/, 1])
+      scopes = Shop::Schemes::GOOGLE_SCOPES.keys
+      expect(sent).to eq("clientId" => Shop::GOOGLE_CLIENT_ID, "scopes" => scopes, "usePkceWithAuthorizationCodeGrant" => true)
+      get "/openapi.json"
+      flow = body.dig("components", "securitySchemes", "Google", "flows", "authorizationCode")
+      expect(flow.values_at("authorizationUrl", "tokenUrl")).to eq(%w[https://accounts.google.com/o/oauth2/v2/auth https://oauth2.googleapis.com/token])
+      expect(body.dig("paths", "/auth/google", "post", "security")).to eq([{ "Google" => Shop::Schemes::GOOGLE_SCOPES.keys }])
+    end
+  end
+
   describe "POST /auth/logout" do
     it "clears the session" do
       sign_in

@@ -233,11 +233,8 @@ module OpenapiDocumentSpec
     end
 
     def error(name, code: nil, status: 409, title: nil, **fields)
-      klass = Class.new(R::HTTPError)
+      klass = Class.new(R::HTTPError[**{ status: status, code: code, title: title }.compact])
       stub_const(name, klass)
-      klass.status(status)
-      klass.code(code) if code
-      klass.title(title) if title
       fields.each do |field, type|
         klass.Field(type)
         klass.attr_reader(field)
@@ -523,16 +520,16 @@ module OpenapiDocumentSpec
           .to eq("/articles/{id}" => %w[200 422 500], "/articles" => %w[201 422 500], "/plain" => %w[204 500])
       end
 
-      it "lists one schema once in a OneOf" do
+      it "lists one schema once in an AnyOf" do
         app = build(endpoint do
           Get "/a"
-          Output R::OneOf[Out, Out]
+          Output R::AnyOf[Out, Out]
           define_method(:a) { { id: 1, name: "n" } }
         end)
         expect(response_schema(document(app), "/a", "get", 200)).to eq("$ref" => "#{prefix}.Out")
       end
 
-      it "names a schema without a name after its operation, and numbers those of a OneOf" do
+      it "names a schema without a name after its operation, and numbers those of an AnyOf" do
         one, two = [Integer, String].map do |type|
           Class.new do
             include Adornment::Model[]
@@ -544,7 +541,7 @@ module OpenapiDocumentSpec
         app = build(endpoint do
           Get "/a"
           Operation id: "show_v2"
-          Output R::OneOf[one, two]
+          Output R::AnyOf[one, two]
           define_method(:a) { { id: 1 } }
         end)
         expect(response_schema(document(app), "/a", "get", 200)["anyOf"].map { |each| each["$ref"].split("/").last }).to eq(%w[ShowV2200_1 ShowV2200_2])

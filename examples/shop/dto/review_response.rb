@@ -2,7 +2,7 @@
 
 module Shop
   class ReviewResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "A user's review of an item."]
 
     Field Integer
     attr_reader :id
@@ -10,10 +10,10 @@ module Shop
     Field Integer
     attr_reader :item_id
 
-    Field Integer
+    Field Integer, description: "Its author"
     attr_reader :user_id
 
-    Field Integer
+    Field Integer, description: "1 to 5"
     attr_reader :rating
 
     Field String

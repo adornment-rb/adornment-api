@@ -8,10 +8,10 @@ module Adornment
         # Output schemas that are markers (by identity) => their kind.
         MARKERS = { ::File => :file, Redirect => :redirect }.compare_by_identity.freeze
         # Class of any other Output schema => its kind; everything else goes through an adapter.
-        KINDS = { NilClass => :empty, OneOf => :one_of, Array => :list, JSONAPI::Document => :json_api }.freeze
+        KINDS = { NilClass => :empty, Model::AnyOf::Type => :any_of, Array => :list, JSONAPI::Document => :json_api }.freeze
 
         # The kinds whose media type `type:` sets.
-        TYPED = %i[file schema list one_of].freeze
+        TYPED = %i[file schema list any_of].freeze
 
         class << self
           # Every `Output` of the action, one per status; the first declares the default status.
@@ -32,14 +32,12 @@ module Adornment
               implicit = bodies[output.status].is_a?(API::Outputs::RedirectBody) ? { "Location" => String } : {}
               [output.status, header_spec(where, implicit.merge(declared_headers(where, output.headers, problems)), problems)]
             end
-            API::Outputs::Spec.new(bodies, headers, outputs.first.status)
+            descriptions = outputs.to_h { |output| [output.status, output.description] }.compact
+            descriptions.each_value do |text|
+              problems << "#{where}: Output description: must be a String, got #{text.inspect}" unless text.is_a?(String)
+            end
+            API::Outputs::Spec.new(bodies, headers, outputs.first.status, descriptions)
           end
-
-          # The statuses whose responses never have a body (RFC 9110): a server drops one, or sends
-          # what the client then reads as the start of the next response.
-          BODILESS = Class.new do
-            def cover?(status) = status < 200 || status == 204 || status == 304
-          end.new.freeze
 
           def body(where, output, problems, casing = nil)
             status = output.status
@@ -50,7 +48,7 @@ module Adornment
 
             schema = output.schema
             kind = MARKERS[schema] || KINDS[schema.class] || :schema
-            if BODILESS.cover?(status) && !%i[empty redirect].include?(kind)
+            if API::Outputs.bodiless?(status) && !%i[empty redirect].include?(kind)
               problems << "#{where}: Output status #{status} has no body in HTTP (1xx, 204 and 304 never do): " \
                           "declare `Output nil, status: #{status}`, or another status for #{schema.inspect}"
               return nil
@@ -66,7 +64,7 @@ module Adornment
               problems << "#{where}: Output type: of a JSON body must be a JSON media type, got #{output.type.inspect}"
             end
             return json_api(where, status, output, problems, casing) if kind == :json_api
-            return one_of_documents(where, status, output, problems, casing) if kind == :one_of && schema.schemas.any?(JSONAPI::Document)
+            return any_of(where, status, output, problems, casing) if kind == :any_of
 
             problems << "#{where}: Output selection: applies to Output JSONAPI[...]" if output.selection
             case kind
@@ -75,10 +73,6 @@ module Adornment
             when :redirect
               problems << "#{where}: Output Redirect needs a 3xx status, got #{status}" unless (300..399).cover?(status)
               API::Outputs::RedirectBody::INSTANCE
-            when :one_of
-              adapters = schema.schemas.map { |s| adapter(where, status, s, problems, casing) }
-              problems << "#{where}: OneOf takes at least two schemas" if adapters.size < 2
-              adapters.all? ? API::Outputs::OneOfBody.new(adapters.freeze, *output.type) : nil
             when :list
               unless schema.size == 1
                 problems << "#{where}: Output [Schema] takes exactly one schema"
@@ -90,18 +84,30 @@ module Adornment
             end
           end
 
-          # `OneOf[JSONAPI[A], JSONAPI[B]]`: one of several documents.
-          def one_of_documents(where, status, output, problems, casing)
-            problems << "#{where}: Output selection: applies to one JSONAPI[...], not to a OneOf" if output.selection
-            problems << "#{where}: OneOf takes at least two schemas" if output.schema.schemas.size < 2
+          # `AnyOf[A, B]`: one of several schemas, or of several documents (`AnyOf[JSONAPI[A], JSONAPI[B]]`).
+          def any_of(where, status, output, problems, casing)
+            members = output.schema.members
+            problems << "#{where}: AnyOf takes at least two schemas" if members.size < 2
+            unless output.schema.options.empty?
+              problems << "#{where}: AnyOf takes schemas only, got #{output.schema.options.keys.map { |key| "#{key}:" }.join(', ')}"
+            end
+            return any_of_documents(where, status, output, problems, casing) if members.any?(JSONAPI::Document)
+
+            problems << "#{where}: Output selection: applies to Output JSONAPI[...]" if output.selection
+            adapters = members.map { |member| adapter(where, status, member, problems, casing) }
+            adapters.all? ? API::Outputs::AnyOfBody.new(adapters.freeze, *output.type) : nil
+          end
+
+          def any_of_documents(where, status, output, problems, casing)
+            problems << "#{where}: Output selection: applies to one JSONAPI[...], not to an AnyOf" if output.selection
             problems << "#{where}: Output type: does not apply to JSONAPI[...]" if output.type
-            unless output.schema.schemas.all?(JSONAPI::Document)
-              problems << "#{where}: OneOf takes JSONAPI[...] documents or other schemas, not both"
+            unless output.schema.members.all?(JSONAPI::Document)
+              problems << "#{where}: AnyOf takes JSONAPI[...] documents or other schemas, not both"
               return nil
             end
 
-            bodies = output.schema.schemas.map { |document| json_api(where, status, Output.new(document, status: status), problems, casing) }
-            bodies.all? ? API::Outputs::OneOfDocumentsBody.new(bodies.freeze) : nil
+            bodies = output.schema.members.map { |document| json_api(where, status, Output.new(document, status: status), problems, casing) }
+            bodies.all? ? API::Outputs::AnyOfDocumentsBody.new(bodies.freeze) : nil
           end
 
           # `JSONAPI[Resource]` or `JSONAPI[[Resource]]`: a resource model, or a list of one, its
@@ -143,7 +149,7 @@ module Adornment
             return nil if kind == :json_api
 
             schemas = case kind
-                      when :one_of then output.schema.schemas
+                      when :any_of then output.schema.members
                       when :list then output.schema
                       else [output.schema]
                       end
@@ -195,13 +201,19 @@ module Adornment
           def errors(declared, registry, problems)
             found = declared.flat_map { |error, where| declared_errors(where, error, registry, problems).map { |klass| [klass, where] } }
             found.uniq(&:first).to_h do |error, where|
-              header_spec("#{where}: #{error}", error.headers_spec, problems)
+              header_spec("#{where}: #{error}", error.headers, problems)
               [error, API::Outputs::ErrorSpec.new(error)]
             end
           end
 
           def declared_errors(where, error, registry, problems)
-            return [error] if error.is_a?(Class) && error < HTTPError && error.status
+            if error.is_a?(Class) && error < HTTPError && error.status
+              wrong = ErrorSettings.problems(error)
+              return [error] if wrong.empty?
+
+              problems.concat(wrong.map { |problem| "#{where}: #{problem}" })
+              return []
+            end
 
             entry = registry.declared(error) if error.is_a?(Module) && !(error.is_a?(Class) && error <= HTTPError)
             return entry.errors.flat_map { |found| declared_errors(where, found, registry, problems) } if entry

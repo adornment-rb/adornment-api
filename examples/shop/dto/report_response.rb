@@ -2,7 +2,7 @@
 
 module Shop
   class ReportResponse
-    include Adornment::Model[]
+    include Adornment::Model[description: "What a visitor reports about an item."]
 
     Field Integer
     attr_reader :id
@@ -13,7 +13,7 @@ module Shop
     Field String
     attr_reader :reason
 
-    Field String
+    Field String, description: "In the visitor's words; may be empty"
     attr_reader :note
 
     Field Time
