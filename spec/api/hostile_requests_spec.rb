@@ -14,8 +14,9 @@ module HostileRequestsSpec
   DIGITS = ("9" * 1_000_000).freeze
   DEEP = 10_000
   WIDE = 50_000
-  # Generous: the slowest of these requests takes some tens of milliseconds on a laptop.
-  BUDGET = 2.0
+  # Generous: the slowest of these requests, 6 MB of JSON that is echoed, takes under a second on a laptop. Counting
+  # coverage makes it two to three times as long.
+  BUDGET = ENV["COVERAGE"] == "1" ? 6.0 : 3.0
 
   # What stands in a path's `{placeholder}`, already escaped.
   SEGMENTS = {
