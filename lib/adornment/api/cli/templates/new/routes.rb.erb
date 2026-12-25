@@ -1,0 +1,11 @@
+# frozen_string_literal: true
+
+module <%= namespace %>
+  class HealthRoutes
+    include Adornment::API::Endpoint[prefix: "/health", tags: ["System"]]
+
+    Get "/"
+    Output nil, status: 204
+    def show = nil
+  end
+end

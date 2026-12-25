@@ -94,19 +94,20 @@ module AllocationSpec
     # - a declared error raised by the action: the exception and its backtrace, its headers and
     #   body (no ErrorContext, no header work for an error without headers, no derived code), and
     #   the plain engine's field-values Array (one more than codegen);
-    # - path_dep, query: value parameters valid as given build no model instance (Caster#try); a
-    #   dependency reached once skips the request cache; the action is called without copying
-    #   its keywords; a list of scalars in an output Hash is not copied before validation;
+    # - path_dep, query: a value parameter costs no more than its adapter's validation; a name or
+    #   a value in a query with nothing to decode is not copied; a dependency reached once skips
+    #   the request cache; the action is called without copying its keywords; a list of scalars in
+    #   an output Hash is not copied before validation;
     # - dep_chain: a dependency of a dependency, both reached once;
     # - body, body_422: a JSON body model validated by the model itself (no Schema::Result or
     #   Issue); a 422's details read each error's input only when asked (the default renderer
-    #   never does) and name fields with interned Strings. Query parsing is Rack's: Rack 2's
-    #   parser allocates more.
+    #   never does), name fields with interned Strings, and are not validated again when their
+    #   error is built.
     BASELINE = {
-      ["4.0", 3] => { ping: 7, router_404: 7, router_405: 12, declared_404: 12, path_dep: 17, query: 68, dep_chain: 12, body: 24,
-                      body_422: 46 },
-      ["4.0", 2] => { ping: 7, router_404: 7, router_405: 12, declared_404: 12, path_dep: 17, query: 81, dep_chain: 12, body: 24,
-                      body_422: 46 }
+      ["4.0", 3] => { ping: 7, router_404: 7, router_405: 12, declared_404: 12, path_dep: 17, query: 36, dep_chain: 12, body: 24,
+                      body_422: 43 },
+      ["4.0", 2] => { ping: 7, router_404: 7, router_405: 12, declared_404: 12, path_dep: 17, query: 36, dep_chain: 12, body: 24,
+                      body_422: 43 }
     }.freeze
     VALID = '{"name":"lamp","dims":{"w":2}}'
     INVALID = '{"name":1,"dims":{"w":"x"},"extra":[1,2,3]}'
@@ -139,8 +140,7 @@ module AllocationSpec
         skip "no recorded baseline for Ruby #{key[0]}, Rack #{key[1]}" unless BASELINE.key?(key)
 
         app = Class.new(R::App[strict: false, openapi_url: nil]) { mount PingEndpoint }.new
-        # At most the baseline: newer dependencies may allocate less (Rack 3.2.9 parses this query
-        # string with 5 fewer objects than 3.2.7, which recorded it), never more.
+        # At most the baseline: newer dependencies may allocate less, never more.
         expect(allocations(app, method, path, status, body)).to be <= BASELINE.fetch(key).fetch(name)
       end
     end

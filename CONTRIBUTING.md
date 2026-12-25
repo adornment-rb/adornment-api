@@ -32,6 +32,7 @@ CI runs these on Ruby 3.3, 3.4 and 4.0; run the first two locally before you pus
 
 ```sh
 bundle exec rspec                                   # Rack 3
+COVERAGE=1 bundle exec rspec                        # fails unless every line and branch of lib/ ran
 BUNDLE_WITH=tooling bundle install
 BUNDLE_WITH=tooling bundle exec rubocop             # fix offenses by hand, without -a
 BUNDLE_WITH=tooling bundle exec rbs -I sig -I rbs_stubs validate

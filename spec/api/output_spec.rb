@@ -32,10 +32,13 @@ module OutputSpec
       out = Models.build(v: R::Any)
       plain = Struct.new(:a)
       own = Class.new { def to_json(*) = '{"own":true}' }
+      view = Class.new(SimpleDelegator) { def to_json(*) = '{"view":true}' }
       values = { "nan" => Float::NAN, "infinity" => [1, -Float::INFINITY], "binary" => "\xFF".b, "broken" => { a: ["\xFF"] }, "object" => Object.new,
                  "struct" => [[plain.new(1)]], "set" => Set[1],
+                 "file" => { a: [Tempfile.new] }, "delegator" => SimpleDelegator.new(own.new),
                  "data" => { "a" => [1, "x", nil, true, 1.5], b: :c, 1 => 2 }, "time" => Time.utc(2026, 1, 2, 3, 4, 5), "big" => 2**80,
-                 "own" => own.new }
+                 "ratio" => Rational(1, 2), "symbols" => [:sym],
+                 "own" => own.new, "view" => view.new(plain.new(1)), "passed_on" => DelegateClass(own).new(own.new) }
       app = build(endpoint do
         Get "/v/{kind}"
         Output out
@@ -56,8 +59,10 @@ module OutputSpec
         "broken" => refused.call("a String that is not UTF-8 text (UTF-8, 1 bytes)"),
         "object" => refused.call("a Object, which has no JSON form"), "struct" => refused.call("a #{plain}, which has no JSON form"),
         "set" => refused.call("a Set, which has no JSON form"),
+        "file" => refused.call("a Tempfile, which has no JSON form"), "delegator" => refused.call("a SimpleDelegator, which has no JSON form"),
         "data" => '{"v":{"a":[1,"x",null,true,1.5],"b":"c","1":2}}', "time" => '{"v":"2026-01-02T03:04:05Z"}',
-        "big" => '{"v":1208925819614629174706176}', "own" => '{"v":{"own":true}}'
+        "big" => '{"v":1208925819614629174706176}', "ratio" => '{"v":"1/2"}', "symbols" => '{"v":["sym"]}', "own" => '{"v":{"own":true}}',
+        "view" => '{"v":{"view":true}}', "passed_on" => '{"v":{"own":true}}'
       )
     end
 
@@ -73,6 +78,25 @@ module OutputSpec
       expect(response.status).to eq(500)
       expect(body_of(response)).to eq("code" => "internal_server_error", "message" => "Internal Server Error")
       expect(errors.string).to include("ResponseValidationError", "id Input should be a valid integer", "name Field required")
+    end
+
+    it "answers 500 for a return value of another kind: no object, no Array" do
+      out = item_out
+      app = build(endpoint do
+        Get "/item"
+        Output out
+        define_method(:show) { "Lamp" }
+
+        Get "/items"
+        Output [out]
+        define_method(:index) { { id: 1, name: "Lamp" } }
+      end)
+      logged = %w[/item /items].map do |path|
+        errors = StringIO.new
+        expect(request(app, :get, path, env: { "rack.errors" => errors }).status).to eq(500)
+        errors.string
+      end
+      expect(logged).to match([/does not match its schema: \(root\) Input should be a valid dictionary/, /returned Hash, expected an Array$/])
     end
 
     describe "Output nil" do
@@ -145,6 +169,21 @@ module OutputSpec
         errors = StringIO.new
         expect(request(app, :get, "/pets/nemo", env: { "rack.errors" => errors }).status).to eq(500)
         expect(errors.string).to include("none of 2 AnyOf schemas")
+      end
+
+      it "renders an instance as its own class, or the closest one listed, whatever the order" do
+        animal = stub_const("Animal", Models.build(name: String))
+        dog = stub_const("Dog", Class.new(Animal))
+        dog.Field(Integer)
+        dog.attr_reader(:barks)
+        [[animal, dog], [dog, animal]].each do |members|
+          app = build(endpoint do
+            Get "/dog"
+            Output R::AnyOf[*members]
+            define_method(:show) { Dog.new(name: "Rex", barks: 3) }
+          end)
+          expect(body_of(request(app, :get, "/dog"))).to eq("name" => "Rex", "barks" => 3)
+        end
       end
 
       it "is adornment-model's AnyOf, and takes schemas only" do
@@ -269,6 +308,24 @@ module OutputSpec
       # rejected where it is declared, with Ruby's own message from Output#initialize
       expect { endpoint("MapEndpoint") { Output 200 => out } }
         .to raise_error(ArgumentError, /wrong number of arguments/)
+    end
+
+    it "rejects a list of several schemas, and an AnyOf with a member it cannot compile" do
+      out = item_out
+      klass = endpoint("BadMembersEndpoint") do
+        Get "/a"
+        Output [out, out]
+        define_method(:a) { [] }
+
+        Get "/b"
+        Output R::AnyOf[out, String], selection: true
+        define_method(:b) { {} }
+      end
+      expect(registry_problems { build(klass) }).to eq(
+        ["BadMembersEndpoint#a: Output [Schema] takes exactly one schema",
+         "BadMembersEndpoint#b: Output selection: applies to Output JSONAPI[...]",
+         "BadMembersEndpoint#b: Output 200: String has no registered schema adapter"]
+      )
     end
 
     describe "headers" do

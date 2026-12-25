@@ -285,6 +285,8 @@ RSpec.describe "JSON:API outputs" do
 
   it "describes the wrapper" do
     expect(Adornment::API::JSONAPI[JSONAPISpec::ArticleResponse].inspect).to eq("JSONAPI[JSONAPISpec::ArticleResponse]")
+    expect(Adornment::API::JSONAPI[JSONAPISpec::ArticleResponse, lenient: true, meta: JSONAPISpec::PageMeta].to_s)
+      .to eq("JSONAPI[JSONAPISpec::ArticleResponse, lenient: true, meta: JSONAPISpec::PageMeta]")
     many = Adornment::API::JSONAPI[[JSONAPISpec::ArticleResponse]]
     expect([many.schema, many.schema.frozen?]).to eq([[JSONAPISpec::ArticleResponse], true])
     expect(many).to eq(Adornment::API::JSONAPI[[JSONAPISpec::ArticleResponse]])
@@ -325,5 +327,41 @@ RSpec.describe "JSON:API outputs" do
                                 a_string_matching(/#c: Output 200: JSONAPI\[JSONAPISpec::ArticleResponse\] is a whole document/),
                                 a_string_matching(/#d: AnyOf takes JSONAPI\[...\] documents or other schemas, not both/),
                                 a_string_matching(/#e: Output JSONAPI\[...\] takes a resource model class/))
+  end
+
+  it "rejects options that do not apply, and a resource it cannot write" do
+    article = JSONAPISpec::ArticleResponse
+    broken = Class.new { include Adornment::Model[] } # a resource class without its id
+    broken.include(R::JSONAPI::Resource[type: "broken"])
+    problems = registry_problems do
+      build(endpoint do
+        Get "/a"
+        Output R::JSONAPI[article], selection: "yes"
+        define_method(:a) { nil }
+
+        Get "/b"
+        Output R::AnyOf[R::JSONAPI[article], R::JSONAPI[[article]]], selection: true, type: "application/json"
+        define_method(:b) { nil }
+
+        Get "/c"
+        Output R::AnyOf[R::JSONAPI[article], R::JSONAPI[broken]]
+        define_method(:c) { nil }
+      end)
+    end
+    expect(problems).to contain_exactly("TestEndpoint#a: Output selection: must be true or false",
+                                        "TestEndpoint#b: Output selection: applies to one JSONAPI[...], not to an AnyOf",
+                                        "TestEndpoint#b: Output type: does not apply to JSONAPI[...]",
+                                        a_string_ending_with("the resource id field id is not a field of #{broken.inspect}"))
+  end
+
+  it "answers a collection that is no Array as a server error" do
+    app = build(endpoint do
+      Get "/articles"
+      Output R::JSONAPI[[JSONAPISpec::ArticleResponse]]
+      define_method(:index) { JSONAPISpec::ARTICLES }
+    end)
+    errors = StringIO.new
+    expect(request(app, :get, "/articles", env: { "rack.errors" => errors }).status).to eq(500)
+    expect(errors.string).to include("returned Hash, expected an Array of JSONAPISpec::ArticleResponse")
   end
 end

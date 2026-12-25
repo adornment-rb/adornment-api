@@ -78,7 +78,6 @@ module Adornment
       FLATTENED = %i[query header cookie form].freeze
       # The parameter kinds `Params` and the compiler support ({Marker} `parameter_kind`).
       KINDS = %i[path query header cookie body form upload request response dep security_scopes].freeze
-      NUMBER = [Integer, Float].freeze
       # The scalar parameter types, validated by adornment-model ({Caster}); Time and Date read
       # their `format:` (ISO 8601 by default).
       SCALARS = [String, Integer, Float, Boolean, Time, Date, Any].freeze
@@ -110,12 +109,8 @@ module Adornment
         def unshareable_hint(value)
           return "use plain data" unless value.is_a?(Proc)
 
-          receiver = begin
-            value.binding.receiver
-          rescue ArgumentError # a Proc made from a method or a Symbol has no binding
-            nil
-          end
-          if receiver.nil? || Ractor.shareable?(receiver)
+          receiver = value.binding.receiver
+          if Ractor.shareable?(receiver)
             "a factory may only refer to shareable values"
           else
             "write the factory in a class or module body: its self (#{receiver.inspect}) cannot be shared"
@@ -183,15 +178,6 @@ module Adornment
 
         # @return [Boolean] whether `type` is `List[UploadFile]`
         def upload_list?(type) = list?(type) && type.item == UploadFile && type.extra.empty? && type.options.empty?
-
-        # @return [Symbol, nil] :number, :string or :list for those types (else nil)
-        def category(type)
-          type = unwrap(type)
-          return :number if NUMBER.include?(type)
-          return :string if type == String
-
-          :list if list?(type)
-        end
 
         # @return [String] a parameter's wire name: `alias:`, else the keyword (headers: `_` => `-`)
         def wire(kind, name, alias_name)

@@ -62,11 +62,6 @@ module Adornment
           parameters = {}
           methods.each do |owner, name, label|
             label ||= label(owner, name)
-            unless owner.method_defined?(name) || owner.private_method_defined?(name)
-              problems << "#{label}: is not defined"
-              next
-            end
-
             signature = owner.instance_method(name).parameters
             params = owner.respond_to?(:annotation) ? owner.annotation(name, Params) : nil # strict: the resolved method
             found = problems(signature, params)

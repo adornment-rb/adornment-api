@@ -36,6 +36,13 @@ module Adornment
           body: [%i[scalar list model], "a scalar, a list or a model (a Model class, or with the dry integration a contract)"]
         }.freeze
 
+        # Kind => what a field of its model can be. These sources carry text, and only a query has
+        # objects (`q[name][like]=a`).
+        MODEL_FIELDS = {
+          query: "a scalar, a list of scalars, a model or a Map", header: "a scalar or a list of scalars",
+          cookie: "a scalar", form: "a scalar or a list of scalars"
+        }.freeze
+
         class << self
           # @param parameter [Signatures::Declared]
           # @param frame [Class, nil] the dependency class, or nil for an action
@@ -44,13 +51,8 @@ module Adornment
           # @return [Runtime::Param, Injected, DependencyRef, nil] nil when there are problems
           def compile(where, parameter, frame, problems, adapters, validators = NONE)
             annotation = parameter.annotation
-            kind = Rules.kind(annotation)
+            kind = Rules.kind(annotation) # never nil: `Params` refuses anything else when it is declared
             label = "#{where}: #{parameter.name}:"
-            unless kind
-              problems << "#{label} #{annotation.inspect} is not an adornment-api parameter annotation"
-              return nil
-            end
-
             before = problems.size
             compiled = case kind
                        when :request, :response, :security_scopes then Injected.new(name: parameter.name, kind: kind)
@@ -103,20 +105,10 @@ module Adornment
           def category(kind, type)
             return :scalar if Rules.scalar?(type)
 
-            if Rules.list?(type)
-              return :list if Rules.scalar?(Rules.unwrap(type.item)) || (kind == :body && castable?(type))
+            # Body lists may hold any type adornment-model can validate (Model classes, nested lists).
+            return (:list if kind == :body || Rules.scalar?(Rules.unwrap(type.item))) if Rules.list?(type)
 
-              return nil
-            end
-            Schema.build(type) ? :model : nil
-          end
-
-          # Body lists may hold any type adornment-model can validate (Model classes, nested lists).
-          def castable?(type)
-            Model::TypeAdapter.new(type)
-            true
-          rescue Model::DefinitionError
-            false
+            :model if Schema.build(type)
           end
 
           # A scalar or a list, validated by its own Field (the parameter itself: type, constraints),
@@ -159,8 +151,69 @@ module Adornment
               problems << "#{label} #{option}: does not apply to a #{kind.capitalize} model " \
                           "(its fields are the parameters; field defaults belong to the model)"
             end
+            check_model_fields(label, kind, annotation, adapter, problems) if adapter.instance_of?(ModelAdapter)
             param(Runtime::ModelParam, name, kind, frame, annotation, adapter: adapter, loc: [READ.fetch(kind)[1]].freeze, required: true,
                                                                       default: nil, fields: fields(kind, adapter))
+          end
+
+          # A field of a type its source cannot carry is a problem, an optional one too: the document
+          # would offer it, and every value of it would be a 422. An adapter of another library decides
+          # itself what it makes of text, and so does a class with a `validate` of its own.
+          def check_model_fields(label, kind, annotation, adapter, problems)
+            return if adapter.own_validate?
+
+            model = adapter.model
+            model.schema[:fields].each do |field|
+              found = unreadable(kind, field[:type], strict?(model), field[:name].name) or next
+
+              problems << "#{label} #{annotation.class.short_name}[#{annotation.type.inspect}] cannot read its field #{found}: " \
+                          "the field of a #{kind.capitalize} model is #{MODEL_FIELDS.fetch(kind)}, " \
+                          "and in an AnyOf or a mode: :strict model text is only a String"
+            end
+          end
+
+          def strict?(model) = model.model_config.mode == :strict
+
+          # @param node [Hash] the IR type node of a model's field
+          # @param strict [Boolean] whether the model converts no text
+          # @param path [String] the field's name
+          # @return [String, nil] the field that a source of this kind cannot fill: this one, or one in it (`filter.size`)
+          def unreadable(kind, node, strict, path)
+            if kind == :query && [node, *node[:members]].any? { |each| ModelAdapter::NESTED.include?(each[:kind]) }
+              return unreadable_in(node, strict, path, {}.compare_by_identity)
+            end
+
+            list = node[:kind] == :list
+            path unless text?(list ? node[:item] : node, strict) && !(list && kind == :cookie)
+          end
+
+          # {#unreadable} for an object of a query, in which objects and lists nest as they do in JSON.
+          # @param seen [Hash{Class => String, nil}] what was found in the classes looked at (they may nest each other)
+          def unreadable_in(node, strict, path, seen)
+            case node[:kind]
+            when :dto
+              klass = node[:class]
+              seen.fetch(klass) do
+                seen[klass] = nil
+                found = klass.schema[:fields].lazy.filter_map { |field| unreadable_in(field[:type], strict?(klass), "#{path}.#{field[:name]}", seen) }
+                seen[klass] = found.first
+              end
+            when :list then unreadable_in(node[:item], strict, path, seen)
+            when :map then text?(node[:key], strict) ? unreadable_in(node[:value], strict, path, seen) : path
+            when :any_of then path if node[:members].all? { |member| unreadable_in(member, true, path, seen) }
+            else path unless text?(node, strict)
+            end
+          end
+
+          # @return [Boolean] whether text can be a value of the type. A strict model and the members of an
+          #   `AnyOf` convert nothing, so there only a String takes it.
+          def text?(node, strict)
+            case node[:kind]
+            when :string, :any then true
+            when :dto, :map, :list then false
+            when :any_of then node[:members].any? { |member| text?(member, true) }
+            else !strict
+            end
           end
 
           # The whole body (or, embedded, its key named in the style), read in the casing.
@@ -186,7 +239,29 @@ module Adornment
                       key: nil, lookup: nil, list_lookup: nil, index: nil, loc: nil, caster: nil, adapter: nil,
                       list: false, nilable: false, validators: NONE, default: has_default ? options[:default] : nil,
                       required: !has_default, embedded: false, fields: nil, claimed: nil, pick: Runtime::PICKS[READ.fetch(kind)[0]],
+                      holds_any: holds_any?(attributes[:adapter] || attributes[:caster]),
                       **attributes)
+          end
+
+          # Whether an `Any` is somewhere in what a parameter is read with. An adapter of the application's
+          # own ({Schema.register}) decides itself what it takes.
+          def holds_any?(reader)
+            if reader.instance_of?(Caster) then any_in?(reader.adapter.node)
+            elsif reader.instance_of?(ModelAdapter) || reader.instance_of?(JSONAPI::RequestAdapter) then any_in?({ kind: :dto, class: reader.model })
+            else false
+            end
+          end
+
+          # @param node [Hash] an IR type node
+          # @param seen [Hash{Class => true}] the classes looked at already (they may nest each other)
+          def any_in?(node, seen = {}.compare_by_identity)
+            Model::IR.nodes(node, members: true).any? do |each|
+              next each[:kind] == :any unless (klass = each[:class])
+              next false if seen.key?(klass)
+
+              seen[klass] = true
+              klass.schema[:fields].any? { |field| any_in?(field[:type], seen) }
+            end
           end
 
           # The fields of a model read field by field (its adapter says which fields are lists).

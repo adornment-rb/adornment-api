@@ -1,5 +1,62 @@
 # Changelog
 
+## 0.1.5 (2026-12-26)
+
+- Needs adornment-core 0.1.3 and adornment-model 0.2.3.
+- Ruby 4.1 is supported: the specs pass on it and CI runs them.
+- `adorn`, a command that writes and reads apps (the README's "The adorn command"). `adorn new shop`
+  writes an app that runs, with its first spec. `adorn generate resource book title:String 'price:Float, gt: 0'`
+  adds `BooksRoutes` with its models, error, in-memory repository and specs, and mounts it;
+  `adorn generate model` adds a model. `adorn routes` lists the operations of an app, and
+  `adorn endpoint books` what each one of an endpoint takes, answers, fails with and requires.
+- `Around()` above a method of a `Deps[]` class: the rest of the request runs inside the method's `yield`, and the
+  method returns before the response is sent. It commits or rolls back a transaction, and gives a connection back
+  to its pool: `def run = DB.transaction { yield }`. Every error of the action and of its output comes out of the
+  `yield`, and what the method raises, a commit that fails, is the answer. `Raises` may stand above it. The
+  response is written inside the `yield`: setting a header, a cookie or the status after it raises. See the
+  README's "Around the request".
+- Changed: an operation without tags is tagged with its class's name without `Routes` at the end, as it is
+  without `Endpoint`: `Items` for `ItemsRoutes` (it was `ItemsRoutes`).
+- Changed: a field of a type its source cannot carry is a boot error in a `Form`, `Header`, `Cookie` or `Query` model: a
+  nested model or a `Map` (a query reads both), a list of them, a list in a cookie, an `AnyOf` without a
+  `String` (or, in a query, a model or a `Map`), and what is not a `String` in a `mode: :strict` model, which
+  converts no text. The app started, the document offered the field, and every value of it was a 422. Take an
+  optional one out of the model, drop `mode: :strict`, or read the model from a `Body`. A model with a `validate` of
+  its own is not checked: it may take any text.
+- Removed: `JSONAPI.errors(errors, meta:)`, which put a list of Hashes in `{ errors: [...], meta: ... }` and
+  was not used by the gem. Write that Hash where you called it.
+- Fixed: a `mode: :strict` model in a JSON body refused every `Time` and `Date`, and the keys of a `Map` that are not
+  Strings, though JSON has only text for them. The API reads them now as the model's `validate_json` does, in
+  a `Body`, in a list of them, in a model inside another and in a JSON:API document. A class with a `validate` of
+  its own is still read by that one.
+- Fixed: infinity (`1e400`) and text that is not UTF-8 reached the action through an `Any`: a `Body[Any]`, an `Any`
+  field of a model, a JSON:API attribute, a form field, a query. An action that answered with it ended in a 500. They
+  are the 422 a typed value gives (`finite_number`, `string_unicode`), located at the first one.
+- Fixed: a file sent to an `Any` of a form (`Form[Any]`, a list of them, a form model's field) reached the action as
+  Rack's Hash of the part. It is a 422 `string_type`, as for a `String` field; files are an `Upload`.
+- Fixed: a `Tempfile` in an `Any` field of an output was written as `"#<File:0x000...>"`. It is the 500 every object
+  without a JSON form is.
+- Fixed: an operation that reads a JSON:API `Body` and answers with something else served a `Content-Type` of
+  `application/vnd.api+json` with parameters. It is a 415, as where the answer is JSON:API, and the document lists it;
+  `App[json_api_negotiation: false]` turns it off.
+- Fixed: the pointer of an error in a JSON:API request. A `null` among the links of a to-many
+  relationship is named with its place (`/data/relationships/tags/data/1`, it was
+  `/data/relationships/tags`), and an error about a whole related resource points at the resource
+  (`/included/0`, or its link when only the link was sent), not at its `attributes`.
+- Fixed: `Body[List[ItemIn]]` with an `ItemIn` that does not compile is reported with the model's own
+  problem at boot, as `Body[ItemIn]` is.
+- Fixed: a JSON body with many numbers just short of the limit of 10 000 digits kept a server busy for
+  seconds: the search for a longer one started again at every digit (80 KB took 1.2 s). It now takes as long as
+  the text is. With json 2, which reads comments, a quote in one hid a number over the limit.
+- JSON bodies and responses can be read and written in one step by an add-on, when it is loaded before `App.new`:
+  through adornment-model's `json_reader` and `json_writer`. What the add-on
+  gives up on is read or written as before, with the same errors. adornment-model-native is one, in Rust.
+- Faster: a query and a URL-encoded form are decoded in C, and a part with nothing to decode is not copied;
+  a scalar parameter is validated by the method adornment-model generates for its type; a JSON body of more
+  than 10 KB is looked through for overlong numbers in a few microseconds.
+- Faster: the 422 for a request that does not fit. Its error is built without validating the details the
+  app has just collected.
+
 ## 0.1.4 (2026-12-24)
 
 An error's settings go in brackets, an error format of your own is a small class, and the OpenAPI

@@ -31,6 +31,7 @@ module BuildersSpec
         expect(request(app, :get, "/reports/0").status).to eq(410) # declared by raises:, strict mode would raise otherwise
         expect(app.operations.map(&:tags)).to all(eq(["Reports"]))
         expect(klass.ancestors).to include(R::Endpoint)
+        expect(R::Endpoint[prefix: "/reports", tags: ["Reports"]].inspect).to eq('Adornment::API::Endpoint[prefix: "/reports", tags: ["Reports"]]')
       end
 
       it "accepts only prefix:, tags: and raises:, with valid values" do
@@ -41,6 +42,7 @@ module BuildersSpec
         expect { R::Endpoint[prefix: "/reports/"] }.to raise_error(ArgumentError, /prefix: must be a path/)
         expect { R::Endpoint[tags: "Reports"] }.to raise_error(ArgumentError, /tags: must be an Array of Strings/)
         expect { R::Endpoint[raises: [:gone]] }.to raise_error(ArgumentError, /raises: must be an Array of HTTPError classes/)
+        expect { Module.new { include R::Endpoint } }.to raise_error(ArgumentError, /\Ainclude Adornment::API::Endpoint in a class, not in #<Module/)
       end
 
       it "rejects raises: entries that are not HTTPErrors, and two Endpoint[...] in one class" do
@@ -76,6 +78,7 @@ module BuildersSpec
         expect { R::App[servers: ["https://x"]] }.to raise_error(ArgumentError, /servers: must be an Array of \{ url:, description: \}/)
         expect { R::App[tag_docs: { Items: 1 }] }.to raise_error(ArgumentError, /tag_docs: must be a Hash of tag name => description/)
         expect { R::App[strict: "yes"] }.to raise_error(ArgumentError, /strict: must be true or false/)
+        expect { R::App[validators: [1]] }.to raise_error(ArgumentError, /validators: must be an Array of validation plugins responding to compile\(parameter\)/)
         expect { R::App[docs_url: "docs"] }.to raise_error(ArgumentError, %r{docs_url: must be a path starting with /})
       end
 
@@ -216,6 +219,16 @@ module BuildersSpec
         expect(app.operations.map(&:operation_id)).to eq(%w[fetchA internal_internal_get])
         expect(app.openapi["paths"].keys).to eq(["/a"])
         expect(body_of(request(app, :get, "/internal"))).to eq("v" => "internal")
+      end
+
+      it "takes its dependencies: as an Array" do
+        klass = endpoint do
+          Get "/a"
+          Operation dependencies: String
+          Output nil, status: 204
+          define_method(:a) { nil }
+        end
+        expect(registry_problems { build(klass) }).to eq(["TestEndpoint#a: Operation dependencies: must be an Array"])
       end
 
       it "keeps a duplicate operationId a boot error, explicit or generated" do

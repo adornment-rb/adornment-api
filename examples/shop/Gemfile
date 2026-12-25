@@ -6,9 +6,8 @@ source "https://rubygems.org"
 ruby ">= 3.3"
 
 # adornment-api, with adornment-core and adornment-model, from RubyGems.
-# 0.1.4: `description:` on models, fields, outputs and errors, `HTTPError[...]`, `AnyOf` outputs, and
-# Swagger UI's settings (shop_app.rb).
-gem "adornment-api", "~> 0.1", ">= 0.1.4"
+# 0.1.5: a class named `ItemsRoutes` is tagged `Items`, which is how `tag_docs:` names it (shop_app.rb).
+gem "adornment-api", "~> 0.1", ">= 0.1.5"
 
 gem "puma", ">= 6.4"             # the web server rackup starts
 gem "rack-session", ">= 2.1.2"   # the session cookie (config.ru)

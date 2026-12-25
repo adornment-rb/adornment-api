@@ -1,15 +1,14 @@
 # frozen_string_literal: true
 
-# The request benchmark app (benchmarks/apps.rb) written by hand in Roda: the same 57 routes, the
-# same checks and the same responses, byte for byte, with no adornment code. Each route reads,
-# casts and validates its inputs inline and builds its 422/401/404 bodies itself, the way a
-# hand-written Rack app would. Loaded by benchmarks/requests.rb with IMPL=roda, and by
-# spec/api/roda_benchmark_spec.rb, which checks it answers like the adornment-api app.
+# The request benchmark app (apps.rb) written by hand in Roda: the same 57 routes, the same checks
+# and the same responses, byte for byte, with no adornment code. Each route reads and checks its
+# own inputs. Measured by requests.rb with IMPL=roda; spec/api/roda_benchmark_spec.rb checks that
+# it answers like the adornment-api app.
 #
-# Work it does not do that adornment-api does: response validation (adornment-api casts every
-# output against its declared model before serializing it); the Roda app serializes its Hashes as
-# they are.
+# What adornment-api does and this app does not: check every output against its declared model.
+# This app serializes its Hashes as they are.
 require "json"
+require "rack/utils"
 require "roda"
 
 module RodaBench
@@ -24,21 +23,24 @@ module RodaBench
   INTERNAL_ERROR = JSON.generate(code: "internal_server_error", message: "Internal Server Error").freeze
   # The error types and messages of adornment-model's lax mode.
   MESSAGES = {
-    int_type: "Input should be a valid integer",
-    int_parsing: "Input should be a valid integer, unable to parse string as an integer",
-    int_from_float: "Input should be a valid integer, got a number with a fractional part",
-    float_type: "Input should be a valid number",
-    float_parsing: "Input should be a valid number, unable to parse string as a number",
-    finite_number: "Input should be a finite number"
+    "missing" => "Field required",
+    "int_type" => "Input should be a valid integer",
+    "int_parsing" => "Input should be a valid integer, unable to parse string as an integer",
+    "int_from_float" => "Input should be a valid integer, got a number with a fractional part",
+    "float_type" => "Input should be a valid number",
+    "float_parsing" => "Input should be a valid number, unable to parse string as a number",
+    "finite_number" => "Input should be a finite number",
+    "less_than_equal" => "Input should be less than or equal to 100",
+    "string_type" => "Input should be a valid string",
+    "list_type" => "Input should be a valid list",
+    "model_type" => "Input should be a valid dictionary or instance of BenchApps::DimsIn",
+    "model_attributes_type" => "Input should be a valid dictionary or object to extract fields from",
+    "json_invalid" => "JSON decode error"
   }.freeze
-  INT_MESSAGE = MESSAGES.fetch(:int_parsing)
-  DIMS_CLASS = "BenchApps::DimsIn"
   INTEGER_TEXT = /\A[+-]?[0-9]+\z/
   FLOAT_TEXT = /\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z/
   QUERY_ERRORS = %i[ParameterTypeError InvalidParameterError QueryLimitError]
                  .select { |name| Rack::QueryParser.const_defined?(name) }.map { |name| Rack::QueryParser.const_get(name) }.freeze
-  STRING_MESSAGE = "Input should be a valid string"
-  MODEL_MESSAGE = "Input should be a valid dictionary or object to extract fields from"
 
   class NotFound < StandardError; end
 
@@ -76,62 +78,14 @@ module RodaBench
     hash_branch("items") do |r|
       r.is do
         r.post do
-          text = r.body&.read.to_s # Rack 3 leaves rack.input out without a body
-          next invalid([{ type: "missing", loc: ["body"], msg: "Field required", input: nil }]) if text.strip.empty?
+          data, problem = json_object(r)
+          next invalid([problem]) if problem
 
-          media = r.media_type
-          unless media&.match?(JSON_MEDIA)
-            next invalid([{ type: "media_type", loc: ["body"], msg: "Expected application/json, got #{media.inspect}", input: nil }])
-          end
+          problems = []
+          name, price, tags = read_item(data, problems)
+          next invalid(problems) unless problems.empty?
 
-          begin
-            data = JSON.parse(text)
-          rescue JSON::ParserError => e
-            next invalid([{ type: "json_invalid", loc: ["body"], msg: "JSON decode error", input: nil,
-                            ctx: { error: e.message.lines.first.strip } }])
-          end
-          next invalid([{ type: "model_attributes_type", loc: ["body"], msg: MODEL_MESSAGE, input: data }]) unless data.is_a?(Hash)
-
-          errors = []
-          if !data.key?("name") then errors << missing(%w[body name], data)
-          elsif (name = string(data["name"])).nil?
-            errors << { type: "string_type", loc: %w[body name], msg: STRING_MESSAGE, input: data["name"] }
-          end
-          if data.key?("price")
-            price, failed = float(data["price"])
-            errors << type_error(failed, %w[body price], data["price"]) if failed
-          else
-            errors << missing(%w[body price], data)
-          end
-          if data.key?("tags")
-            tags = data["tags"]
-            if tags.is_a?(Array)
-              tags = tags.each_with_index.map do |tag, index|
-                string(tag) || (errors << { type: "string_type", loc: ["body", "tags", index], msg: STRING_MESSAGE, input: tag })
-              end
-            else
-              errors << { type: "list_type", loc: %w[body tags], msg: "Input should be a valid list", input: tags }
-            end
-          end
-          if !data.key?("dims") then errors << missing(%w[body dims], data)
-          elsif !(dims = data["dims"]).is_a?(Hash)
-            errors << { type: "model_type", loc: %w[body dims], msg: "Input should be a valid dictionary or instance of #{DIMS_CLASS}",
-                        input: dims, ctx: { class_name: DIMS_CLASS } }
-          else
-            %w[w h].each do |key|
-              if dims.key?(key)
-                _, failed = integer(dims[key])
-                errors << type_error(failed, ["body", "dims", key], dims[key]) if failed
-              else
-                errors << missing(["body", "dims", key], dims)
-              end
-            end
-          end
-          note = data["note"]
-          errors << { type: "string_type", loc: %w[body note], msg: STRING_MESSAGE, input: note } unless note.nil? || string(note)
-          next invalid(errors) unless errors.empty?
-
-          json(201, JSON.generate(id: 11, name: name, price: price, tags: tags || []))
+          json(201, JSON.generate(id: 11, name: name, price: price, tags: tags))
         end
         not_allowed("POST")
       end
@@ -139,7 +93,7 @@ module RodaBench
       r.is String do |raw|
         r.get do
           id, failed = integer(raw)
-          next invalid([type_error(failed, %w[path id], raw)]) if failed
+          next invalid([problem(failed, %w[path id])]) if failed
 
           json(200, JSON.generate(Repo.new.find(id)))
         rescue NotFound
@@ -156,28 +110,13 @@ module RodaBench
           begin
             query = Rack::Utils.default_query_parser.parse_query(env["QUERY_STRING"].to_s, "&")
           rescue *QUERY_ERRORS, ArgumentError => e
-            next invalid([{ type: "query_invalid", loc: ["query"], msg: "Malformed query string: #{e.message}", input: nil }])
+            next invalid([problem("query_invalid", ["query"], "Malformed query string: #{e.message}")])
           end
-          errors = []
-          q = query["q"]
-          q = q.last if q.is_a?(Array)
-          q = "" if q.nil? && query.key?("q") # `?q` is an empty value, not an absent one
-          limit = query.fetch("limit", 10)
-          limit = limit.last if limit.is_a?(Array)
-          limit = "" if limit.nil?
-          if limit.is_a?(String)
-            cast, failed = integer(limit)
-            if failed
-              errors << type_error(failed, %w[query limit], limit)
-            elsif cast > 100
-              errors << { type: "less_than_equal", loc: %w[query limit], msg: "Input should be less than or equal to 100",
-                          input: limit, ctx: { le: 100 } }
-            else
-              limit = cast
-            end
-          end
+          problems = []
+          q = last_value(query, "q")
+          limit = read_limit(query, problems)
           tags = [*query["tags"], *query["tags[]"]].map { |tag| tag || "" }
-          next invalid(errors) unless errors.empty?
+          next invalid(problems) unless problems.empty?
 
           trace = env["HTTP_X_TRACE"]
           locale = r.cookies.fetch("locale", "en")
@@ -220,10 +159,10 @@ module RodaBench
         r.get do
           office, office_failed = integer(raw_office)
           service, service_failed = integer(raw_service)
-          errors = []
-          errors << type_error(office_failed, %w[path office_id], raw_office) if office_failed
-          errors << type_error(service_failed, %w[path service_id], raw_service) if service_failed
-          next invalid(errors) unless errors.empty?
+          problems = []
+          problems << problem(office_failed, %w[path office_id]) if office_failed
+          problems << problem(service_failed, %w[path service_id]) if service_failed
+          next invalid(problems) unless problems.empty?
 
           json(200, JSON.generate(office: office, service: service))
         end
@@ -237,7 +176,7 @@ module RodaBench
         r.is String do |raw|
           r.get do
             id, failed = integer(raw)
-            next invalid([type_error(failed, %w[path id], raw)]) if failed
+            next invalid([problem(failed, %w[path id])]) if failed
 
             json(200, JSON.generate(ok: id.positive?))
           end
@@ -257,8 +196,11 @@ module RodaBench
 
     def not_found = json(404, NOT_FOUND)
 
-    def invalid(details)
-      json(422, JSON.generate(detail: details.map { |d| { loc: d[:loc], msg: d[:msg], type: d[:type], **(d[:ctx] ? { ctx: d[:ctx] } : {}) } }))
+    def invalid(problems) = json(422, JSON.generate(detail: problems))
+
+    # One entry of a 422's `detail`.
+    def problem(type, loc, msg = MESSAGES.fetch(type), ctx: nil)
+      ctx ? { loc: loc, msg: msg, type: type, ctx: ctx } : { loc: loc, msg: msg, type: type }
     end
 
     def not_allowed(allow)
@@ -271,9 +213,7 @@ module RodaBench
       json(401, NOT_AUTHENTICATED)
     end
 
-    def missing(loc, input) = { type: "missing", loc: loc, msg: "Field required", input: input }
-
-    # The bearer token: nil unless the header is "Bearer <token>" with a token
+    # The bearer token: nil unless the header is "Bearer <token>" with a token.
     def bearer_token
       raw = env["HTTP_AUTHORIZATION"]
       return nil if raw.nil? || raw.empty?
@@ -283,36 +223,95 @@ module RodaBench
       scheme.downcase == "bearer" && !token.empty? ? token : nil
     end
 
-    def type_error(type, loc, input) = { type: type.to_s, loc: loc, msg: MESSAGES.fetch(type), input: input }
+    # The JSON object of the body: [object, nil], or [nil, problem].
+    def json_object(r)
+      text = r.body&.read.to_s # Rack 3 leaves rack.input out without a body
+      return [nil, problem("missing", ["body"])] if text.strip.empty?
+
+      media = r.media_type
+      return [nil, problem("media_type", ["body"], "Expected application/json, got #{media.inspect}")] unless media&.match?(JSON_MEDIA)
+
+      data = JSON.parse(text)
+      data.is_a?(Hash) ? [data, nil] : [nil, problem("model_attributes_type", ["body"])]
+    rescue JSON::ParserError => e
+      [nil, problem("json_invalid", ["body"], ctx: { error: e.message.lines.first.strip })]
+    end
+
+    # The name, price and tags of a new item; what is wrong with it goes to `problems`.
+    def read_item(data, problems)
+      name = data["name"]
+      problems << problem(data.key?("name") ? "string_type" : "missing", %w[body name]) unless name.is_a?(String)
+      price, failed = data.key?("price") ? float(data["price"]) : [nil, "missing"]
+      problems << problem(failed, %w[body price]) if failed
+      tags = data.fetch("tags", [])
+      check_tags(tags, problems)
+      data.key?("dims") ? check_dims(data["dims"], problems) : problems << problem("missing", %w[body dims])
+      note = data["note"]
+      problems << problem("string_type", %w[body note]) unless note.nil? || note.is_a?(String)
+      [name, price, tags]
+    end
+
+    def check_tags(tags, problems)
+      return problems << problem("list_type", %w[body tags]) unless tags.is_a?(Array)
+
+      tags.each_with_index do |tag, index|
+        problems << problem("string_type", ["body", "tags", index]) unless tag.is_a?(String)
+      end
+    end
+
+    def check_dims(dims, problems)
+      return problems << problem("model_type", %w[body dims], ctx: { class_name: "BenchApps::DimsIn" }) unless dims.is_a?(Hash)
+
+      %w[w h].each do |key|
+        _, failed = dims.key?(key) ? integer(dims[key]) : [nil, "missing"]
+        problems << problem(failed, ["body", "dims", key]) if failed
+      end
+    end
+
+    # The last of the values a query gives a name; "" for `?q`, nil without the name.
+    def last_value(query, name)
+      return unless query.key?(name)
+
+      value = query[name]
+      (value.is_a?(Array) ? value.last : value) || ""
+    end
+
+    def read_limit(query, problems)
+      text = last_value(query, "limit") or return 10
+
+      limit, failed = integer(text)
+      if failed then problems << problem(failed, %w[query limit])
+      elsif limit > 100 then problems << problem("less_than_equal", %w[query limit], ctx: { le: 100 })
+      end
+      limit
+    end
 
     # adornment-model's lax rules, for text and JSON values alike: explicit grammars.
     # [value, nil], or [nil, error type] when the value does not convert.
     def integer(value)
       case value
       when Integer then [value, nil]
-      when String then INTEGER_TEXT.match?(value) ? [Integer(value, 10), nil] : [nil, :int_parsing]
+      when String then INTEGER_TEXT.match?(value) ? [Integer(value, 10), nil] : [nil, "int_parsing"]
       when Float
-        return [nil, :finite_number] unless value.finite?
+        return [nil, "finite_number"] unless value.finite?
 
-        value == value.floor ? [value.to_i, nil] : [nil, :int_from_float]
-      else [nil, :int_type]
+        value == value.floor ? [value.to_i, nil] : [nil, "int_from_float"]
+      else [nil, "int_type"]
       end
     end
 
     def float(value)
       case value
       when Integer then [value.to_f, nil]
-      when Float then value.finite? ? [value, nil] : [nil, :finite_number]
+      when Float then value.finite? ? [value, nil] : [nil, "finite_number"]
       when String
-        return [nil, :float_parsing] unless FLOAT_TEXT.match?(value)
+        return [nil, "float_parsing"] unless FLOAT_TEXT.match?(value)
 
         number = Float(value.sub(/\A([+-]?)\./, '\10.').sub(/\.(?![0-9])/, ".0"))
-        number.finite? ? [number, nil] : [nil, :finite_number]
-      else [nil, :float_type]
+        number.finite? ? [number, nil] : [nil, "finite_number"]
+      else [nil, "float_type"]
       end
     end
-
-    def string(value) = value.is_a?(String) ? value : nil
   end
 
   APP = App.freeze.app

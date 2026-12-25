@@ -29,7 +29,7 @@ Sessions are plain Rack sessions.
 - CRuby >= 3.3, Rack 2.2 or 3. Runtime dependencies: `adornment-core`, `adornment-model` and `rack`. No source file
 is read to build an app (Prism is loaded only by the optional lint).
 
-> Status: 0.1.4. Changes: [CHANGELOG.md](CHANGELOG.md). Architecture: [docs/architecture.md](docs/architecture.md).
+> Status: 0.1.5. Changes: [CHANGELOG.md](CHANGELOG.md). Architecture: [docs/architecture.md](docs/architecture.md).
 
 ## Installation
 
@@ -75,7 +75,7 @@ class ItemRepository
   def create(name:) = (ROWS[ROWS.size + 1] = { id: ROWS.size + 1, name: name })
 end
 
-class ItemsEndpoint
+class ItemsRoutes
   include Adornment::API::Endpoint[prefix: "/items"]
 
   Get "/{id}"
@@ -95,7 +95,7 @@ class ItemsEndpoint
 end
 
 class ItemsApp < Adornment::API::App[info: { title: "Items", version: "1.0" }]
-  mount ItemsEndpoint
+  mount ItemsRoutes
 end
 
 
@@ -118,8 +118,8 @@ OpenAPI paths: /items, /items/{id}
 The example is [`examples/shop`](examples/shop/app.rb), a complete application laid out as a
 real project would be. It is a small marketplace with 38 operations: accounts, categories,
 items, a JSON:API catalogue, orders, preferences and administration. Requests and responses are
-adornment-model classes in `dto/` (`CreateItemRequest`, `ItemResponse`, ...), beside `domain/`,
-`errors/`, `repositories/`, `services/`, `dependencies/` and `endpoints/`. It is an app of its
+adornment-model classes in `schemas/` (`CreateItemRequest`, `ItemResponse`, ...), beside `domain/`,
+`errors/`, `repositories/`, `services/`, `dependencies/` and `routes/`. It is an app of its
 own, with a Gemfile on the `adornment-api` gem. It loads its files with rack-unreloader, so in
 development a changed file is reloaded on the next request:
 `cd examples/shop && bundle install && bundle exec rackup`, then open `/docs`.
@@ -138,6 +138,71 @@ run fails if an operation has no spec.
 | App | an app-wide dependency (read-only mode), class-wide `raises:`/`dependencies:` (admin), one endpoint mounted twice (health), custom operationIds, a hidden operation |
 | JSON:API | the catalogue: to-one and to-many relationships (category and its parents, seller, reviews and their authors), nested `include`, sparse fieldsets, pagination (`page[number]`, `page[size]`) with declared document meta, declared item meta (its review summary), preloading what is included; request documents to create and replace (`PUT`, 409 on an id mismatch) |
 | Testing | the shop's suite: rack-test through `config.ru`, strict mode (`RACK_ENV=test`), a test app with a stubbed payment gateway (`stub`), the JSON:API error renderer (`spec/shop_app_spec.rb`) |
+
+## The adorn command
+
+```bash
+gem install adornment-api
+adorn new library                        # an app that runs: Gemfile, config.ru, a health check, a spec
+cd library && bundle install
+bundle exec adorn generate resource book 'title:String, min_length: 1' 'price:Float, gt: 0' 'tags:List[String], default: []'
+bundle exec rspec
+bundle exec rackup                       # http://localhost:9292/docs
+```
+
+`generate resource` writes the models `BookResponse`, `CreateBookRequest` and `UpdateBookRequest`,
+`BookNotFoundError`, `BookRepository` (rows in memory: put your storage there), `BooksRoutes` with
+its five actions (`routes/books.rb`), and their specs, then mounts the routes in the app class.
+`generate model NAME FIELD...` writes one model.
+
+- A field is `name:` and what follows `Field` in a model. One the model refuses is reported, and
+  nothing is written.
+- A file that is there is never overwritten: the command names it and writes nothing. `--pretend`
+  only lists the files. `--plural people` is for a plural that is not regular.
+- A resource's spec sends a value for each required field, made from its type and constraints. A
+  field with a `pattern:` needs one from you: `'sku:String, pattern: /\A[A-Z]+\z/, examples: ["ABC"]'`.
+
+Two commands read an app, through its `config.ru`. `adorn routes` lists the operations, those hidden
+from the document too. `adorn endpoint` says what an endpoint, or one action, takes, answers and
+requires, with what its dependencies add. A model is written out as a Hash of its fields, with their
+constraints, defaults and descriptions as comments. In [`examples/shop`](examples/shop/app.rb):
+
+```console
+$ bundle exec adorn endpoint items#create
+POST /items  Shop::ItemsRoutes#create  routes/items.rb:67
+  Sell an item
+  Security
+    APIKeyCookie (items)          apiKey cookie shop.session
+    OAuth2PasswordBearer (items)  oauth2
+    APIKeyHeader (items)          apiKey header X-API-Key
+  Input
+    body  application/json  An item to sell.
+      {
+        name: String,                        # min_length: 1, max_length: 120; Unique in the catalogue, in any case
+        price: Float,                        # gt: 0; In USD
+        stock: Integer,                      # ge: 0, default: 0; How many there are to sell
+        tags: List[String, max_length: 30],  # max_items: 10, default: []
+        category_id: Optional[Integer]       # default: nil; The category it is listed in
+      }
+  Output
+    201  application/json  Created (Location)
+      {
+        id: Integer,
+        ...
+        image: Optional[{                # null until one is uploaded
+          filename: String,
+          ...
+        }],
+        created_at: Time
+      }
+  Errors
+    401  Shop::UnauthorizedError        Not signed in, or the token lacks a scope (WWW-Authenticate)
+    404  Shop::NotFoundError            Something the request names does not exist
+    ...
+  Dependencies
+    Shop::ReadOnlyMode
+    ...
+```
 
 ## Lifecycle
 
@@ -192,7 +257,7 @@ already.
 ## Endpoints
 
 ```ruby
-class ItemsEndpoint
+class ItemsRoutes
   include Adornment::API::Endpoint[prefix: "/items", tags: ["Items"], raises: [NotFoundError]]
   ...
 end
@@ -541,7 +606,8 @@ one is a 401 whatever else is wrong with it, and nothing of it has been parsed. 
 dependencies' parameters are validated, then the dependencies are built, then the action's own
 parameters (path ones included).
 - Boot errors, all listed together: parameters without `Params`; template names that don't match
-the `Path` declarations; types a source cannot read; whole-model defaults for flattened models;
+the `Path` declarations; types a source cannot read, those of a flattened model's fields included;
+whole-model defaults for flattened models;
 `Body` combined with `Form`/`Upload` anywhere in the operation (its dependencies included); one
 wire name read twice from a source across the operation (headers compared by their Rack env key,
 flattened model fields included; a dependency reached several times counts once; path
@@ -591,12 +657,22 @@ def create(item:) = Items.create!(name: item.name, price: item.price) # item is 
 - A body, and a query, header, cookie or form model, is validated with the class's own
 configuration (`mode: :lax` by default: the [coercion rules](#coercion) above, for text and
 JSON alike; `mode: :strict` takes exact types). The action receives the frozen instance.
+JSON has only text for a `Time`, a `Date` and a `Map`'s key, so a strict class reads that text in a JSON body.
 Models are read with String keys: a class declared `keys: :symbol` is a boot error.
+- The fields of a query, header, cookie or form model are what its source can carry: scalars, lists of scalars
+(not in a cookie) and, in a query, a model or a `Map` (`?size[w]=2`). A `mode: :strict` model and the members
+of an `AnyOf` convert nothing, so there text is only a `String`: a strict `Integer`, `Boolean` or `Date` cannot
+be sent. A field of another type is a boot error, also when it is optional or inside a query's model; other
+objects, and lists of them, go in a `Body`.
 - An `Any` field of an output holds what the action returned, so the writer has the last word. It
 writes plain data, numbers, Symbols, Times and Dates (ISO 8601), a model instance (as its own
 Hash, in the response's casing) and an object of a class with a `to_json` of its own. A Float
 that is not finite, a String that is not UTF-8 text, and an object it could only write as its
-`to_s` (`#<Order:0x000...>`, a Set, a Struct) are a 500 that names the operation.
+`to_s` (`#<Order:0x000...>`, a Set, a Struct, a file) are a 500 that names the operation.
+- An `Any` in a request takes every value but those: a number that is not finite (JSON reads `1e400` as infinity) and
+text that is not UTF-8 are the 422 they are for a typed value (`finite_number`, `string_unicode`), located at the first
+one. In a JSON body with an `Any` this holds for keys that no model declares, too. A file sent to an `Any` of a form is
+refused as by a `String` (`string_type`): files are an `Upload`.
 - Field constraints are enforced, and every error comes back in one 422 with its path
 (`["body", "size", "w"]`), its error type and message, and its `ctx`. Unknown keys are
 dropped (`extra: :ignore`, the default) or are `extra_forbidden` errors (`extra: :forbid`).
@@ -797,7 +873,8 @@ the documentation. Relationships carry no meta; a request document's is ignored.
 - Responses are `application/vnd.api+json`. As JSON:API 1.0 requires, a request whose
 `Content-Type` is that media type with parameters gets 415, and one whose `Accept` lists it only
 with parameters gets 406 (`q` weights do not count as parameters). OpenAPI documents both on every
-operation with a JSON:API `Output`: the 415 answers the header, also where no body is read.
+operation with a JSON:API `Output`: the 415 answers the header, also where no body is read. An operation
+that only reads a JSON:API `Body` answers the 415 alone.
 - `selection: true` stays on `Output`: it enables request handling, not a representation. It reads `include` and `fields[TYPE]` from the query string, validates them against
 the resource's relationship graph before the action runs (400 Bad Request with the standard error body
 when they do not fit), and documents both parameters and the 400 in OpenAPI. One `include` path
@@ -950,7 +1027,7 @@ end
 Raises [OutOfStock, Payments::Declined]         # a mapped exception: every error it may return
 
 class ShopApp < Adornment::API::App[error_handlers: [AppErrorHandlers]]   # handlers are listed per app
-  mount OrdersEndpoint
+  mount OrdersRoutes
 end
 ```
 
@@ -1015,7 +1092,7 @@ class ApiErrors < Adornment::API::ErrorRenderer
 end
 
 class ApiApp < Adornment::API::App[error_renderer: ApiErrors.new]
-  mount ItemsEndpoint
+  mount ItemsRoutes
 end
 ```
 
@@ -1054,7 +1131,8 @@ and `openapi_body(refs)` is a renderer too.
 
 A dependency is a class: `Dep[SomeClass]` is `SomeClass.new(**resolved)`. Its constructor takes no arguments, or declares its own parameters with
 `Params`, exactly like an action: `include Adornment::API::Deps[]` marks the class as one that
-takes injected parameters and enables `Params` and `Raises` above its `def initialize`. A bare
+takes injected parameters and enables `Params` and `Raises` above its `def initialize`, and
+[`Around()`](#around-the-request-around). A bare
 `include Adornment::API::Deps` raises; `Deps[]` takes no options.
 
 ```ruby
@@ -1080,7 +1158,7 @@ class CurrentUser
   end
 end
 
-class NotesEndpoint
+class NotesRoutes
   include Adornment::API::Endpoint
 
   Get "/notes"
@@ -1112,12 +1190,72 @@ neither read nor called:
   ```ruby
   app = Class.new(ShopApp) { stub UserRepository, FakeUsers.new }.new   # unstub UserRepository
   ```
-- Boot errors name the full path: `NotesEndpoint#index -> CurrentUser -> UserRepository#initialize: its keyword parameters url: have no Params declaration`, and
-`dependency cycle: NotesEndpoint#index -> A -> B -> A` (a cycle needs a forward declaration to be
+- Boot errors name the full path: `NotesRoutes#index -> CurrentUser -> UserRepository#initialize: its keyword parameters url: have no Params declaration`, and
+`dependency cycle: NotesRoutes#index -> A -> B -> A` (a cycle needs a forward declaration to be
 written at all: `Dep[B]` is evaluated where `Params` is written). Also: stubs nothing uses,
-`Raises` above another method of a dependency class, and the operation-wide checks of
+`Raises` in a dependency class above a method that is neither `initialize` nor its `Around()` one, and the operation-wide checks of
 [Parameters](#validation-errors). `Dep[:symbol]` and `Dep[SomeModule]` are `ArgumentError`s
 where they are written.
+
+### Around the request: `Around()`
+
+`Around()` above a method of a dependency class runs the rest of the request inside the method's `yield`:
+what depends on it is built there, the action runs there, and the response is written there. The method
+returns before the response is sent. A transaction commits or rolls back this way, and a connection goes
+back to its pool:
+
+```ruby
+class Transaction
+  include Adornment::API::Deps[]
+
+  Around()
+  def run = DB.transaction { yield }
+end
+
+class Cache
+  include Adornment::API::Deps[]
+
+  attr_reader :redis
+
+  Around()
+  def checkout
+    REDIS_POOL.with do |redis|
+      @redis = redis
+      yield
+    end
+  end
+end
+
+class OrdersRoutes
+  include Adornment::API::Endpoint[dependencies: [Transaction]] # around every action of the class
+
+  Post "/orders"
+  Output OrderOut, status: 201
+  Raises SoldOut
+  Params order: Body[OrderIn], cache: Dep[Cache]
+  def create(order:, cache:) = ... # `raise SoldOut` rolls back and answers 409
+end
+```
+
+- `Dep[Cache]` passes the instance, so keep in it what the others need. The method takes no parameters:
+the constructor declares them. A class has one `Around()` method. A subclass that overrides it writes `Around()`
+above its own too; without it, the app does not start.
+- Every error raised inside comes out of the `yield`: a declared one, an unexpected one, an output that does
+not fit its schema, and the 422 of the action's own parameters, which are read once the dependencies are
+built. A 401 for a missing credential and an error in a dependency's parameters come before: nothing is built
+or opened then.
+- What the method raises itself is the answer. A commit that fails is a 500, or the error that
+[maps it](#errors). `Raises` above the method documents it on every operation that uses the class.
+- Several open in the order they are declared (`dependencies:`, then `Params`), each after the dependencies it
+takes, and close in reverse. One instance is shared in a request; `cache: false` opens one of its own.
+- The method yields once and lets the errors through. One that does not yield, yields again, or rescues an error
+and raises none is a 500 with a line in the log (strict mode raises). A `raise Sequel::Rollback` or
+`ActiveRecord::Rollback` in an action ends so, because the transaction block rescues it: raise a declared error.
+- The response is ready when the `yield` returns: a header, a cookie or a status that the method sets on an injected
+`Response` after it is a `FrozenError`, so a 500. Set them before.
+- A streamed body (`Output File` with an Enumerator) is sent after the method returned: open what it reads in the
+stream itself.
+- A stub of the class opens nothing.
 
 ## Security
 
@@ -1132,7 +1270,7 @@ Verifying a password, a signature or a token is your code, in a dependency class
 S = Adornment::API::Security
 OAUTH2 = S::OAuth2PasswordBearer.new(token_url: "/token")    # once, in a constant
 
-class ItemsEndpoint
+class ItemsRoutes
   include Adornment::API::Endpoint
 
   Get "/items"
@@ -1182,7 +1320,7 @@ request form (`username`, `password`, `scope` split into `scopes`, `grant_type`,
 `OAuth2PasswordRequestFormStrict` also requires `grant_type=password`.
 
 ```ruby
-class TokenEndpoint
+class TokenRoutes
   include Adornment::API::Endpoint
 
   Post "/token"
@@ -1235,7 +1373,7 @@ class CurrentUser
   end
 end
 
-class TokenEndpoint
+class TokenRoutes
   include Adornment::API::Endpoint
 
   Post "/token"
@@ -1249,7 +1387,7 @@ class TokenEndpoint
   end
 end
 
-class UsersEndpoint
+class UsersRoutes
   include Adornment::API::Endpoint[prefix: "/users"]
 
   Get "/me"
@@ -1306,7 +1444,7 @@ class App < Adornment::API::App[
   swagger_ui_init_oauth: { client_id: CLIENT_ID, scopes: ["openid", "https://www.googleapis.com/auth/userinfo.email"],
                            use_pkce_with_authorization_code_grant: true }
 ]
-  mount MeEndpoint # Params user: Security[GoogleUser, scopes: ["openid", "https://www.googleapis.com/auth/userinfo.email"]]
+  mount MeRoutes # Params user: Security[GoogleUser, scopes: ["openid", "https://www.googleapis.com/auth/userinfo.email"]]
 end
 ```
 
@@ -1352,7 +1490,7 @@ with it.
 ```ruby
 class InvalidGrant < Adornment::API::HTTPError[status: 400]; end
 
-class TokenEndpoint
+class TokenRoutes
   include Adornment::API::Endpoint
 
   Post "/token"
@@ -1465,10 +1603,10 @@ they can raise, their parameters are validated, and they appear in the document.
 
 ```ruby
 class ShopApp < Adornment::API::App[dependencies: [RateLimit]]                    # every operation
-  mount AdminEndpoint
+  mount AdminRoutes
 end
 
-class AdminEndpoint
+class AdminRoutes
   include Adornment::API::Endpoint[prefix: "/admin", dependencies: [S.scoped(CurrentUser, scopes: ["admin"])]]
 
   Delete "/cache"
@@ -1485,12 +1623,12 @@ For public routes, use a separate endpoint class without the auth dependency (or
 only in the actions that need it, as the shop example does with `current: Dep[RequireUser]`):
 
 ```ruby
-class ItemsEndpoint                       # signed-in users only
+class ItemsRoutes                         # signed-in users only
   include Adornment::API::Endpoint[prefix: "/items", dependencies: [CurrentUser]]
   ...
 end
 
-class PublicItemsEndpoint                 # no auth dependency: anyone
+class PublicItemsRoutes                   # no auth dependency: anyone
   include Adornment::API::Endpoint[prefix: "/items"]
 
   Get "/{id}/permalink"
@@ -1670,8 +1808,8 @@ class ShopApp < Adornment::API::App[
   error_handlers: [AppErrorHandlers],      # ExceptionHandler classes the app uses (default: none)
   error_renderer: :json_api                # error responses as JSON:API error documents (default: :default)
 ]
-  mount ItemsEndpoint
-  mount AdminEndpoint, at: "/admin", tags: ["Admin"]
+  mount ItemsRoutes
+  mount AdminRoutes, at: "/admin", tags: ["Admin"]
 end
 
 run ShopApp.new
@@ -1686,7 +1824,7 @@ generated `operationId`s include the path.
 - `generate_unique_id:` makes the `operationId` of every route without `Operation id:`. It is called with an `Adornment::API::RouteInfo` (`endpoint`,
 `name`, `verb`, `path`, `tags`) and must return a non-empty String. The default,
 `Adornment::API.generate_unique_id`, is method name + full path + HTTP method, with
-non-word characters replaced by `_` (`ItemsEndpoint#show` on `GET /items/{id}` →
+non-word characters replaced by `_` (`ItemsRoutes#show` on `GET /items/{id}` →
 `show_items__id__get`). It also names `Body_<operationId>` components.
 - `/openapi.json`, `/docs` and Swagger UI's OAuth2 redirect page `/docs/oauth2-redirect` are
 served by default. A `GET` route on any of them is a boot error naming the key to
@@ -1781,8 +1919,8 @@ the way; no `security` on operations without a scheme;
 - `paths`: routes that differ only in a parameter's name (`GET /items/{id}`, `DELETE /items/{item_id}`)
 are one path, under the first one's names, as OpenAPI requires;
 - operation metadata from `Operation` (`hidden: true` operations are left out, `extra:` is
-merged), tags from `Endpoint[tags:]`, `mount tags:` and `Operation tags:` (the class name when
-there are none); top-level `info`, `servers` and `tags` (with descriptions) from `App[...]`;
+merged), tags from `Endpoint[tags:]`, `mount tags:` and `Operation tags:` (the class name, without
+`Routes` or `Endpoint` at its end, when there are none); top-level `info`, `servers` and `tags` (with descriptions) from `App[...]`;
 - `components.schemas`: one per schema, named after the contract class or the constant that holds
 the processor (else after the operation), plus `ErrorOut`, and the `ValidationError` and
 `HTTPValidationError` when an operation can answer 422. Characters OpenAPI does not allow in a name become
@@ -1874,7 +2012,7 @@ it can be mounted under a prefix (`SCRIPT_NAME` is honored by `/openapi.json` an
 | `Adornment::API::Endpoint`, `Endpoint[prefix:, tags:, raises:, dependencies:]` | make a class an endpoint class |
 | `Get`, `Post`, `Put`, `Patch`, `Delete`, `Head`, `Options`, `Route`, `Operation`, `Output`, `Raises`, `Params` | method annotations (adornment-core types: named classes; `Params` is defined by adornment-api) |
 | `Path`, `Query`, `Header`, `Cookie`, `Body`, `Form`, `Upload`, `Request`, `Response`, `Dep`, `Security`, `SecurityScopes` | markers (in `Adornment::API::Parameters`) |
-| `Adornment::API::Deps[]` | make a class a dependency class: `Params` and `Raises` above `def initialize`, and the markers |
+| `Adornment::API::Deps[]` | make a class a dependency class: `Params` and `Raises` above `def initialize`, `Around()` above a method that yields, and the markers |
 | `Adornment::API::Parameters` | the markers, `Boolean`, `Optional`, `List`, `Any` and `UploadFile` as constants (include it in any module to see them; it enables nothing) |
 | `Validation` (`ParameterInfo`, `Unsupported`) | validation plugins |
 | `Parameter` | the base of the value parameter markers: an `Adornment::Model::Field` |
@@ -1882,7 +2020,7 @@ it can be mounted under a prefix (`SCRIPT_NAME` is honored by `/openapi.json` an
 | `AnyOf`, `Redirect`, `JSONAPI[...]`, `UploadFile`, `Response` | output markers, the upload value, the temporal response |
 | `Boolean`, `Optional`, `List`, `Any` (adornment-model's), `ModelAdapter` | types and the model adapter |
 | `Casing` (`STYLES`, `.convert`, `.words`) | key casing (`App[casing:]`, `Output ..., casing:`, `Body[..., casing:]`) |
-| `JSONAPI` (`[]`, `Resource[type:, id:, id_attribute:]`, `Document`, `MEDIA_TYPE`, `Response`, `.selection`, `.errors`) | JSON:API documents (`Output JSONAPI[Resource]`, `Body[JSONAPI[Resource]]`) |
+| `JSONAPI` (`[]`, `Resource[type:, id:, id_attribute:]`, `Document`, `MEDIA_TYPE`, `Response`, `.selection`) | JSON:API documents (`Output JSONAPI[Resource]`, `Body[JSONAPI[Resource]]`) |
 | `Schema.register`, `Schema.build`, `Schema::Issue`, `Schema::Result` | the adapter protocol |
 | `HTTPError` (`[status:, headers:, code:, title:, description:]`, `from`; `#at`, `#with_detail`, `#with_headers`), `ErrorHandlers`, `ExceptionHandler` | declared errors and exception mappings |
 | `BadRequest`, `NotFound`, `MethodNotAllowed`, `NotAcceptable`, `UnsupportedMediaType`, `InternalError` | the built-in errors (never declared) |
@@ -1902,11 +2040,13 @@ it can be mounted under a prefix (`SCRIPT_NAME` is honored by `/openapi.json` an
 `benchmarks/compare.rb` serves the same requests from adornment-api and from the same app
 written by hand in Roda, which checks its inputs inline but skips response validation and
 dependency resolution ([what it compares](docs/benchmarks.md#against-a-hand-written-roda-app)).
-On Ruby 4.0.5 (Apple M5, Rack 3.2.7), adornment-api is faster on `GET /ping` (by 35%, 38% with
-YJIT) and on the route with two path parameters (7%, 9% with YJIT); Roda answers 21% to 135% more
-requests per second on the other seven cases (17% to 81% with YJIT). The widest gaps are
-`GET /search`, whose five-item output adornment-api validates and Roda does not, and the 422 for
-an invalid body. adornment-api allocates 11 to 123 objects per request, Roda 17 to 87.
+On Ruby 4.0.5 (Apple M5, Rack 3.2.9), adornment-api answers about twice as many `GET /ping` requests
+per second, 8% more on the route with two path parameters (31% with YJIT) and 4% more on `GET /items/{id}`
+(9% with YJIT). Without YJIT Roda answers 6% to 84% more on the other six cases. With YJIT the two are even
+on `POST /items`, adornment-api is 4% ahead on `GET /me`, and Roda answers 20% to 48% more on the other
+four. The widest gaps are the 422 for an invalid body, and `GET /search`, whose five-item
+output adornment-api validates and Roda does not. adornment-api allocates 9 to 89 objects per request,
+Roda 17 to 82.
 
 ### Deployment: enable YJIT after the app is built
 
@@ -1933,6 +2073,32 @@ Measured on Ruby 4.0.5 (arm64), median of 3 runs each:
 
 Steady state is the same within what one run differs from the next (YJIT compiles only request
 code). Nothing in adornment-api depends on when YJIT starts.
+
+### An add-on for JSON, in Rust
+
+adornment-model-native reads JSON bodies and writes JSON responses in one step. It is experimental and not on
+RubyGems yet. Require it before `App.new`; there is nothing else to turn on:
+
+```ruby
+# config.ru
+require "adornment/model/native"
+require_relative "app"
+
+run ShopApp.new
+```
+
+The statuses, bodies and errors stay the same: what it gives up on (an invalid body, a field with a `Validates`
+method, an `Any`) is read or written in Ruby, as without it. JSON:API documents, forms and queries always are.
+The readers of an object it gives up on are called a second time.
+Time per request on Ruby 4.0.5 (Apple M5), best of 5 processes:
+
+| | Without | With | With YJIT, without | With YJIT, with |
+|---|---|---|---|---|
+| `GET`, 100 orders with 3 lines each | 329 µs | 59 µs | 154 µs | 57 µs |
+| `POST`, the same 100 orders (34 KB) | 398 µs | 166 µs | 233 µs | 138 µs |
+| `POST`, 1 order | 8.6 µs | 4.7 µs | 5.5 µs | 3.4 µs |
+| `GET /items/{id}` | 2.9 µs | 2.3 µs | 1.5 µs | 1.3 µs |
+| the 422 for an invalid body | 9.3 µs | 8.9 µs | 5.5 µs | 6.4 µs |
 
 ## Limitations
 
@@ -1961,13 +2127,14 @@ no WebSockets.
 bundle install
 bundle exec rspec                                        # Rack 3; UPDATE_SNAPSHOTS=1 rewrites the OpenAPI snapshots
 RUBYOPT=--yjit bundle exec rspec
+COVERAGE=1 bundle exec rspec                             # fails unless every line and branch of lib/ ran
 BUNDLE_GEMFILE=gemfiles/rack2.gemfile BUNDLE_PATH=vendor bundle install
 BUNDLE_GEMFILE=gemfiles/rack2.gemfile BUNDLE_PATH=vendor bundle exec rspec
 BUNDLE_WITH=tooling bundle install
 BUNDLE_WITH=tooling bundle exec rubocop
 BUNDLE_WITH=tooling bundle exec rbs -I sig -I rbs_stubs validate
 ruby benchmarks/compare.rb                               # requests against a hand-written Roda app
-BEFORE=/scratch/before ruby benchmarks/before_after.rb   # two checkouts: boot, memory, requests (--yjit too)
+BEFORE=/scratch/adornment-api ruby benchmarks/before_after.rb # two checkouts: boot, memory, requests
 ```
 
 The Gemfiles use the released adornment-core and adornment-model. More in

@@ -1,5 +1,10 @@
 # frozen_string_literal: true
 
+if ENV["COVERAGE"] == "1"
+  require "simplecov" # its settings are in .simplecov
+  SimpleCov.start # before the gem: only what loads after this is counted
+end
+
 require "fileutils"
 
 # Temporary files (Rack's multipart uploads, generated sources) stay inside this package.

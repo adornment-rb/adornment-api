@@ -188,6 +188,7 @@ module SecuritySchemesSpec
         expect { S::APIKeyQuery.new(name: "k", auto_error: "yes") }.to raise_error(ArgumentError, /APIKeyQuery.new auto_error: must be true or false/)
         expect { S::HTTPBearer.new(scheme_name: :jwt) }.to raise_error(ArgumentError, /scheme_name: must be a non-empty String or nil/)
         expect { S::HTTPBearer.new(scheme_name: "") }.to raise_error(ArgumentError, /scheme_name: must be a non-empty String or nil, got ""/)
+        expect { S::HTTPBearer.new(description: 1) }.to raise_error(ArgumentError, "HTTPBearer.new description: must be a String or nil, got 1")
         expect { S::OAuth2PasswordBearer.new(token_url: "/t", scopes: ["me"]) }.to raise_error(ArgumentError, /scopes: must be a Hash of scope name/)
         expect { S::OAuth2.new(flows: { hybrid: {} }) }.to raise_error(ArgumentError, /flows: must be a Hash of OAuth2 flows/)
         expect { S::OAuth2.new(flows: { password: {} }) }.to raise_error(ArgumentError, /OAuth2.new flows: password: token_url: must be a non-empty String/)
@@ -205,6 +206,7 @@ module SecuritySchemesSpec
         expect(S::HTTPBasicCredentials.new(username: "ann", password: "secret").inspect).not_to include("secret")
         expect(S::HTTPAuthorizationCredentials.new(scheme: "Bearer", credentials: "tok").inspect).not_to include("tok")
         expect(S::SecurityScopes.new(scopes: %w[a b]).scope_str).to eq("a b")
+        expect(S.scoped(scheme, scopes: ["a"]).inspect).to eq("Security.scoped(#{scheme.inspect}, scopes: [\"a\"])")
       end
     end
   end

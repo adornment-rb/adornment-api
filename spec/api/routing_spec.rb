@@ -31,6 +31,35 @@ module RoutingSpec
       expect(body_of(request(app, :post, "/items/7/tags/red"))).to eq("v" => [7, "red"])
     end
 
+    it "routes every method that has an annotation" do
+      verbs = %w[Get Post Put Patch Delete Head Options]
+      app = build(endpoint do
+        verbs.each do |verb|
+          public_send(verb, "/#{verb.downcase}")
+          Output nil, status: 204
+          define_method(verb.downcase) { nil }
+        end
+      end)
+      expect(app.operations.map(&:verb)).to eq(verbs.map(&:upcase))
+      expect(verbs.map { |verb| request(app, verb, "/#{verb.downcase}").status }).to all(eq(204))
+    end
+
+    it "calls an action whose name or keywords plain Ruby could not spell in a call" do
+      out = self.out
+      app = build(endpoint do
+        Get "/size"
+        Output out
+        Params größe: Query[Integer]
+        define_method(:size) { |größe:| { v: größe } } # rubocop:disable Naming/AsciiIdentifiers -- what is tested
+
+        Get "/items/{id}"
+        Output out
+        Params id: Path[Integer]
+        define_method(:[]) { |id:| { v: id } }
+      end)
+      expect(%w[/size?gr%C3%B6%C3%9Fe=42 /items/7].map { |path| body_of(request(app, :get, path)) }).to eq([{ "v" => 42 }, { "v" => 7 }])
+    end
+
     it "prefers static segments over parameters" do
       expect(body_of(request(app, :get, "/items/new"))).to eq("v" => "static")
       expect(body_of(request(app, :get, "/items/-3"))).to eq("v" => [-3, "Integer"])

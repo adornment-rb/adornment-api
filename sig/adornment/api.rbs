@@ -164,7 +164,7 @@ module Adornment
       def self.cased: (Class model, Symbol casing) -> untyped
       attr_reader casing: Symbol?
       def initialize: (Class model, ?(:input | :output) direction, ?json: bool, ?casing: Symbol?) -> void
-      def reader: () -> untyped
+      def read: (untyped input) -> untyped
       def for_input: (:text | :json transport) -> ModelAdapter
       def for_output: () -> ModelAdapter
       def with_casing: (Symbol? casing) -> ModelAdapter
@@ -238,7 +238,6 @@ module Adornment
       def self.selection: (untyped request) -> Selection?
       def self.reachable_members: (Class model, ?Symbol? casing) -> Hash[String, Array[String]]
       def self.resource: (untyped klass) -> Declaration?
-      def self.errors: (Array[Hash[untyped, untyped]] errors, ?meta: Hash[untyped, untyped]?) -> Hash[Symbol, untyped]
     end
 
     # One structured validation error.
@@ -417,6 +416,14 @@ module Adornment
       class Builder < Module
         attr_reader config: Config
       end
+    end
+
+    # `Around()` above a method of a {Deps} class: the rest of the request runs inside its `yield`.
+    class Around
+      include Adornment::Annotation
+      extend Adornment::Core::TypeMethods
+
+      def initialize: () -> void
     end
 
     # `include Adornment::API::Deps[]`: dependency classes with declared constructor parameters.

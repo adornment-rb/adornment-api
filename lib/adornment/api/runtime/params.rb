@@ -4,16 +4,17 @@ module Adornment
   module API
     # Request-time objects: built by the compiler, used by {App#call}; nothing here calls adornment-core.
     module Runtime
+      # What an upload's caster returns for a value that is none.
+      Refused = Data.define(:issues)
+
       # An uploaded file (`Upload`): a Rack multipart part becomes an {UploadFile}.
       UploadCaster = Data.define do
-        def try(_value) = UNDECIDED
-
-        def call(value, path, issues)
+        # @return [UploadFile, Refused]
+        def call(value, path = NONE)
           return UploadFile.from(value) if value.is_a?(Hash) && value[:tempfile]
 
-          issues&.push(Schema::Issue.new(type: "value_error", path: path, input: value.is_a?(String) ? value : nil,
-                                         message: "Value error, Expected UploadFile, received: #{value.class}"))
-          FAIL
+          Refused.new(issues: [Schema::Issue.new(type: "value_error", path: path, input: value,
+                                                 message: "Value error, Expected UploadFile, received: #{value.class}")])
         end
 
         # OpenAPI 3.1 schema for binary file content.
@@ -22,29 +23,15 @@ module Adornment
 
       # `Upload[[UploadFile]]`: every part of the name.
       UploadListCaster = Data.define(:item) do
-        def try(_value) = UNDECIDED
-
-        def call(value, path, issues)
-          unless value.is_a?(Array)
-            issues&.push(Schema::Issue.new(type: "list_type", path: path, message: "Input should be a valid list", input: value))
-            return FAIL
-          end
-
-          failed = false
-          out = value.each_with_index.map do |element, index|
-            cast = item.call(element, issues && [*path, index], issues)
-            failed = true if cast.equal?(FAIL)
-            cast
-          end
-          failed ? FAIL : out
+        # @return [Array<UploadFile>, Refused]
+        def call(value)
+          files = value.each_with_index.map { |element, index| item.call(element, [index]) }
+          refused = files.grep(Refused)
+          refused.empty? ? files : Refused.new(issues: refused.flat_map(&:issues))
         end
 
         def json_schema(_generator = nil) = { "type" => "array", "items" => item.json_schema }
       end
-
-      FAIL = Caster::FAIL
-      UNDECIDED = Caster::UNDECIDED
-      ROOT = [].freeze
 
       # One field of a model read from a source (`Query[Model]`): its name, wire name and lookups.
       # A `nested` one is an object in the query string: `q[name][like]=a`.
@@ -57,7 +44,7 @@ module Adornment
       text = -> (value) { value.nil? ? "" : value }
       many = lambda do |data, field|
         one = data.fetch(field.lookup, MISSING)
-        bracketed = field.list_lookup ? data.fetch(field.list_lookup, MISSING) : MISSING # `ids[]=` (Rack's convention)
+        bracketed = data.fetch(field.list_lookup, MISSING) # `ids[]=` (Rack's convention)
         next MISSING if one.equal?(MISSING) && bracketed.equal?(MISSING)
 
         values = []
@@ -166,13 +153,15 @@ module Adornment
       #   @return [Array<#call>] compiled validation plugin checks, run after coercion
       # @!attribute [r] pick
       #   @return [#call, nil] how the value is found in its source (an entry of {PICKS}), chosen at build
+      # @!attribute [r] holds_any
+      #   @return [Boolean] whether an `Any` is somewhere in the type: then {Scan.unfit} looks at the value
       # @!attribute [r] options
       #   @return [Hash{Symbol => Object}] the options supplied to the annotation (`default:`, `alias:`,
       #     documentation; the constraints are the caster's): a compact copy, so the compiled app
       #     holds no declaration-time objects
       Param = Data.define(:name, :kind, :source, :frame, :type, :options, :key, :lookup, :list_lookup, :index, :loc,
                           :caster, :adapter, :list, :nilable, :validators, :default, :required, :embedded,
-                          :fields, :claimed, :pick) do
+                          :fields, :claimed, :pick, :holds_any) do
         # @param generator [Adornment::Model::JSONSchema::Generator, nil] where nested models of a value go
         # @return [Hash] JSON Schema of the parameter's type
         def json_schema(generator = nil) = adapter ? adapter.json_schema : caster.json_schema(generator)
@@ -200,7 +189,7 @@ module Adornment
             return [ErrorDetail.new(type: "model_attributes_type", loc: loc, msg: ModelAdapter::MODEL_MESSAGE, input: value)] unless value.is_a?(Hash)
 
             if adapter.instance_of?(ModelAdapter) # the model's own result: no Schema::Result or Issue
-              cast = adapter.reader.validate(value)
+              cast = adapter.read(value)
               return Runtime.model_details(cast, loc, fields) if cast.instance_of?(Model::Failure)
             else
               result = adapter.validate(value)
@@ -209,13 +198,18 @@ module Adornment
               cast = result.value
             end
           else
-            cast = caster.try(value)
-            if cast.equal?(UNDECIDED)
-              issues = []
-              cast = caster.call(value, ROOT, issues)
-              return issues.map { |issue| Runtime.detail(issue, loc, fields) } if cast.equal?(FAIL)
-            end
+            cast = caster.call(value)
+            return Runtime.model_details(cast, loc) if cast.instance_of?(Model::Failure)
+            return cast.issues.map { |issue| Runtime.detail(issue, loc) } if cast.instance_of?(Refused)
           end
+          issue = unfit(value) if holds_any
+          return [Runtime.detail(issue, loc, fields)] if issue
+
+          store(cast, out)
+        end
+
+        # The value its type accepted, checked by the validation plugins.
+        def store(cast, out)
           unless validators.empty? # plugin checks: the first one that fails reports its issues
             validators.each do |validator|
               issues = validator.call(cast)
@@ -226,6 +220,8 @@ module Adornment
           out[name] = cast
           nil
         end
+
+        def unfit(value) = Scan.unfit(value)
       end
 
       # `Path[T]`: a raw template segment, by its index in the template.
@@ -288,6 +284,11 @@ module Adornment
           end
           accept(input, out)
         end
+
+        private
+
+        # Only its fields: a name the model does not declare is ignored, whatever its value.
+        def unfit(input) = super(input.slice(*fields.map(&:name)))
       end
 
       # The whole JSON body (one `Body` parameter that is not embedded). An absent body takes the
@@ -296,9 +297,13 @@ module Adornment
         def read(ctx, _values, out)
           data = ctx.source(:body)
           return nil if data.instance_of?(Sources::Failure)
+          return store(data, out) if data.is_a?(Model::InstanceMethods) # valid already: {Sources.body} read it in one step
 
           accept(data, out)
         end
+
+        # @return [#read, nil] {ModelAdapter#text}
+        def text = (adapter.text if adapter.instance_of?(ModelAdapter))
       end
 
       # What an operation reads from a request, in this order: the credential of every security
@@ -307,6 +312,10 @@ module Adornment
       # dependencies can be built before the action's own parameters, path ones included, are
       # validated.
       class Plan
+        # One step of building the dependencies when one has an `Around()` method: a node, whether it is
+        # opened (or only resolved), and the action's keyword for its value (nil when the action takes none).
+        Step = Data.define(:node, :opens, :keyword)
+
         # One phase: its parameters, the sources it reads first (their issues are reported there),
         # and whether it checks that an embedded body is an object.
         Phase = Data.define(:params, :new_sources, :body_check) do
@@ -335,6 +344,7 @@ module Adornment
           @multipart = multipart
           @credentials = credentials(roots, true).freeze
           @built = roots.grep_v(SchemeNode).freeze
+          @steps = steps(@built)
           early, late = params.partition(&:frame)
           @early = phase(early, NONE)
           @late = phase(late, early.map(&:source).uniq)
@@ -350,30 +360,89 @@ module Adornment
         # @return [Boolean] whether reading needs a {Context} (anything but path values)
         def contextual? = !@injected.empty? || !@roots.empty? || @params.any? { |param| param.source != :path }
 
+        # @return [Boolean] whether a dependency has an `Around()` method: {#around} is for these, {#call} for the others
+        def around? = !@steps.nil?
+
         # Reads, resolves and injects everything the action takes into `kwargs`: every declared
         # keyword gets a value (the annotation's default for absent optional ones), so the method's
         # own Ruby defaults never apply.
         # @return [Array<ErrorDetail>] validation errors (empty when the action can run)
         def call(ctx, values, kwargs)
+          details = before(ctx, values, kwargs)
+          return details unless details.empty?
+
+          @built.each do |node|
+            value = node.resolve(ctx)
+            kwargs[node.name] = value if node.name
+          end
+          after(ctx, values, kwargs)
+        end
+
+        # {#call} for an operation with an `Around()` method: yields the action's keywords inside it. An
+        # error in the action's own parameters is raised, so the method sees it as it sees every other one;
+        # an error in the dependencies' parameters comes before any of them is built.
+        # @return [Object] what the block returned
+        # @raise [RequestValidationError]
+        def around(ctx, values)
+          kwargs = {}
+          fit!(before(ctx, values, kwargs))
+          build(ctx, kwargs, 0) do
+            fit!(after(ctx, values, kwargs))
+            yield kwargs
+          end
+        end
+
+        private
+
+        # What comes before a dependency is built: the credentials, then the dependencies' parameters.
+        # @return [Array<ErrorDetail>]
+        def before(ctx, values, kwargs)
           @credentials.each do |node, name|
             value = node.resolve(ctx)
             kwargs[name] = value if name
           end
           details = @early.empty? ? NO_DETAILS : read(@early, ctx, values, nil)
-          if details.empty?
-            @built.each do |node|
-              value = node.resolve(ctx)
-              kwargs[node.name] = value if node.name
-            end
-            details = read(@late, ctx, values, kwargs) unless @late.empty?
-          else
-            details += read(@late, ctx, values, kwargs) # one response with every error
-          end
+          details.empty? ? details : details + read(@late, ctx, values, kwargs) # one response with every error
+        end
+
+        # What comes after they are built: the action's own parameters, then the injected values.
+        # @return [Array<ErrorDetail>]
+        def after(ctx, values, kwargs)
+          details = @late.empty? ? NO_DETAILS : read(@late, ctx, values, kwargs)
           @injected.each { |name, kind| kwargs[name] = Runtime.inject(kind, ctx, NO_SCOPES) } if details.empty?
           details
         end
 
-        private
+        def fit!(details)
+          raise RequestValidationError.of(details) unless details.empty?
+        end
+
+        # Takes the steps from `at` on, each `Around()` method around those after it, and the block last.
+        def build(ctx, kwargs, at, &action)
+          while (step = @steps[at])
+            at += 1
+            return step.node.open(ctx) { build(ctx, kwargs, at, &action) } if step.opens
+
+            value = step.node.resolve(ctx)
+            kwargs[step.keyword] = value if step.keyword
+          end
+          yield
+        end
+
+        # The dependencies in the order {#call} builds them, each after its own.
+        # @return [Array<Step>, nil] nil when none has an `Around()` method
+        def steps(roots)
+          seen = {}.compare_by_identity
+          all = roots.flat_map { |root| [*steps_to(root, seen), Step.new(node: root, opens: false, keyword: root.name)] }
+          all.freeze if all.any?(&:opens)
+        end
+
+        def steps_to(node, seen)
+          return [] if seen.key?(node.key)
+
+          seen[node.key] = true
+          node.children.flat_map { |child| steps_to(child, seen) } << Step.new(node: node, opens: node.is_a?(AroundNode), keyword: nil)
+        end
 
         # The security schemes the roots reach, in the order they are asked for their credential,
         # each with the action's keyword for it (nil for one a dependency takes: it is kept in the

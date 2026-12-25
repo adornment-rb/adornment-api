@@ -124,6 +124,10 @@ RSpec.describe "JSON:API request documents" do
 
   def seen = JSONAPIRequestSpec::OfficesEndpoint.seen
 
+  # A document of an office with these members, and one with this `services` relationship object.
+  def office(**members) = { data: { type: "office", attributes: { "office-name" => "Main" }, **members } }
+  def services(object) = office(relationships: { services: object })
+
   it "reads the id, the attributes and the related resources, included or not" do
     status, body = post("/offices", document)
     expect(status).to eq(201)
@@ -141,6 +145,7 @@ RSpec.describe "JSON:API request documents" do
     expect([[:office_name], [:id], [:services], [:services, 1], [:services, 1, :service_percentage]].map { |rest| adapter.locate(rest) })
       .to eq([%w[data attributes office_name], %w[data id], %w[data relationships services], ["data", "relationships", "services", "data", 1], nil])
     expect(adapter.with_casing(:kebab).locate([:break_start])).to eq(%w[data attributes break-start])
+    expect(adapter.locate([])).to eq([]) # the document itself
   end
 
   it "locates errors in the document, all of them at once" do
@@ -155,11 +160,52 @@ RSpec.describe "JSON:API request documents" do
     )
   end
 
-  it "refuses another type, a missing document and parts of the wrong shape" do
-    expect(post("/offices", { data: { type: "x", attributes: { "office-name" => "A" } } }).dig(1, "errors", 0, "source", "pointer")).to eq("/data/type")
-    [{}, { data: [] }, { data: { type: "office", attributes: [] } }, document.merge(included: {}), document.merge(included: [1])].each do |body|
-      expect(post("/offices", body).first).to eq(422)
+  describe "a document of the wrong shape" do
+    # The detail and the pointer of the only error of this document.
+    def error_of(body)
+      status, answer = post("/offices", body)
+      expect([status, answer["errors"].size]).to eq([422, 1])
+      [answer.dig("errors", 0, "detail"), answer.dig("errors", 0, "source", "pointer")]
     end
+
+    not_an_object = "Input should be a valid dictionary or object to extract fields from"
+    not_a_list = "Input should be a valid list"
+
+    it "is refused without data, or without its type" do
+      expect(error_of({})).to eq(["Field required", nil])
+      expect(error_of({ data: { attributes: { "office-name" => "Main" } } })).to eq(["Field required", nil])
+      expect(error_of(office(type: "shop"))).to eq(["Input should be 'office'", "/data/type"])
+    end
+
+    it "is refused where an object or a list is expected" do
+      expect(error_of({ data: [] })).to eq([not_an_object, "/data"])
+      expect(error_of(office(relationships: 1))).to eq([not_an_object, "/data/relationships"])
+      expect(error_of(services([]))).to eq([not_an_object, "/data/relationships/services"])
+      expect(error_of(services({ data: {} }))).to eq([not_a_list, "/data/relationships/services/data"])
+      expect(error_of(office.merge(included: {}))).to eq([not_a_list, "/included"])
+      expect(error_of(office.merge(included: [1]))).to eq([not_an_object, "/included/0"])
+    end
+
+    it "is refused at the link that names no service" do
+      service = { type: "service", id: "5" }
+      expect(error_of(services({ data: [service, 1] }))).to eq([not_an_object, "/data/relationships/services/data/1"])
+      expect(error_of(services({ data: [service, { type: "office", id: "5" }] })))
+        .to eq(["Input should be 'service'", "/data/relationships/services/data/1/type"])
+      expect(error_of(services({ data: [service, nil] }))).to match([/\AInput should be a valid dictionary/, "/data/relationships/services/data/1"])
+    end
+
+    it "is refused once for each resource that included repeats" do
+      included = %w[1 2 1 2 1].map { |id| { type: "service", id: id } }
+      status, answer = post("/offices", office.merge(included: included))
+      expect([status, answer["errors"].map { |error| error.dig("source", "pointer") }]).to eq([422, %w[/included/2 /included/3]])
+    end
+  end
+
+  it "tells an empty relationship from one without data, which changes nothing" do
+    expect(post("/offices", services({ data: [] })).first).to eq(201)
+    expect(seen.services).to eq([])
+    expect(post("/offices", services({ meta: {} })).first).to eq(201)
+    expect(seen.services).to eq(Adornment::Model::Unset)
   end
 
   it "with lenient: true takes any type and every included resource of the relationship's type" do
@@ -188,6 +234,16 @@ RSpec.describe "JSON:API request documents" do
     expect(post("/offices", document, type).first).to eq(415)
     off = Rack::MockRequest.new(app(json_api_negotiation: false))
     expect(off.post("/offices", "CONTENT_TYPE" => type, input: JSON.generate(document)).status).to eq(201)
+    expect(off.post("/lenient", "CONTENT_TYPE" => type, input: JSON.generate(document)).status).to eq(204)
+  end
+
+  it "answers 415 where it only reads a document, and leaves Accept alone there" do
+    type = "application/vnd.api+json; charset=utf-8"
+    %w[/lenient /optional].each do |path|
+      expect(post(path, document, type).first).to eq(415)
+      accepted = client.post(path, "CONTENT_TYPE" => "application/vnd.api+json", "HTTP_ACCEPT" => type, input: JSON.generate(document))
+      expect(accepted.status).to eq(204)
+    end
   end
 
   describe "Query[Model] with a nested model" do
@@ -240,6 +296,10 @@ RSpec.describe "JSON:API request documents" do
         Get "/views"
         Output Adornment::API::AnyOf[Adornment::API::JSONAPI[[FullOffice]], Adornment::API::JSONAPI[[CompactOffice]]]
         def index = self.class.answer
+
+        Get "/view"
+        Output Adornment::API::AnyOf[Adornment::API::JSONAPI[FullOffice], Adornment::API::JSONAPI[CompactOffice]]
+        def show = self.class.answer
       end
     end
     let(:client) do
@@ -270,6 +330,8 @@ RSpec.describe "JSON:API request documents" do
       expect(types([CompactOffice.new(id: 1, name: "A")])).to eq(["office-compact"])
       expect(types(Adornment::API::JSONAPI::Response.new(data: [{ id: 1, name: "A" }]))).to eq(["office-compact"])
       expect(types([])).to eq([])
+      endpoint.answer = CompactOffice.new(id: 1, name: "A")
+      expect(JSON.parse(client.get("/view").body).dig("data", "type")).to eq("office-compact")
     end
 
     it "answers data that no document accepts as a server error" do
@@ -283,6 +345,23 @@ RSpec.describe "JSON:API request documents" do
       content = JSON.parse(client.get("/openapi.json").body).dig("paths", "/views", "get", "responses", "200", "content")
       expect(content.dig("application/vnd.api+json", "schema", "anyOf").size).to eq(2)
     end
+  end
+
+  it "reads the text of a Date and a Time in a mode: :strict resource, as any JSON body does" do
+    visit = stub_const("VisitIn", Class.new do
+      include Adornment::Model[mode: :strict]
+      include Adornment::API::JSONAPI::Resource[type: "visit"]
+
+      Field Adornment::Model::Optional[String], default: nil
+      attr_reader :id
+
+      Field Date
+      attr_reader :starts_on
+    end)
+    adapter = Adornment::API::JSONAPI::RequestAdapter.new(Adornment::API::JSONAPI[visit], :kebab)
+    document = -> (day) { { "data" => { "type" => "visit", "attributes" => { "starts-on" => day } } } }
+    expect(adapter.validate(document.call("2026-10-25")).value.starts_on).to eq(Date.new(2026, 10, 25))
+    expect(adapter.validate(document.call("soon")).issues.map { |issue| [issue.type, issue.path] }).to eq([["date_parsing", %i[data attributes starts-on]]])
   end
 
   describe "OpenAPI" do

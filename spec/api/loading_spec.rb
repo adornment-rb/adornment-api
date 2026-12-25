@@ -25,7 +25,7 @@ RSpec.describe "loading" do
       features = $LOADED_FEATURES
       puts JSON.generate(
         api: features.grep(%r{/adornment/api[./]}).all? { |f| f.start_with?(#{LIB.inspect}) },
-        prism: defined?(Prism) ? true : false,
+        prism: features.any?(%r{/prism/}),
         dry: features.grep(%r{/dry/}).size
       )
     RUBY
@@ -50,10 +50,41 @@ RSpec.describe "loading" do
       eval "class PingApp < Adornment::API::App; mount PingEndpoint; end" # rubocop:disable Security/Eval
       app = PingApp.new
       status, _, body = app.call("REQUEST_METHOD" => "GET", "PATH_INFO" => "/ping", "rack.input" => StringIO.new)
-      puts [defined?(Prism) ? "prism" : "no prism", status, body.join].join(" ")
+      puts [$LOADED_FEATURES.any?(%r{/prism/}) ? "prism" : "no prism", status, body.join].join(" ")
     RUBY
     expect(ok).to be(true), out
     expect(out.lines.last.strip).to eq('no prism 200 {"ok":true}')
+  end
+
+  it "decodes a query and a form with nothing else loaded: a server requires less than the specs do" do
+    out, ok = ruby(<<~RUBY)
+      require "adornment/api"
+      class Said
+        include Adornment::Model[]
+        Field String
+        attr_reader :text
+      end
+      class EchoEndpoint
+        include Adornment::API::Endpoint
+        Get "/echo"
+        Output Said
+        Params text: Query[String]
+        def query(text:) = { text: text }
+        Post "/echo"
+        Output Said
+        Params text: Form[String]
+        def form(text:) = { text: text }
+      end
+      eval "class EchoApp < Adornment::API::App; mount EchoEndpoint; end" # rubocop:disable Security/Eval
+      app = EchoApp.new
+      env = { "PATH_INFO" => "/echo", "rack.errors" => $stderr }
+      query = env.merge("REQUEST_METHOD" => "GET", "QUERY_STRING" => "text=a+%C3%A9", "rack.input" => StringIO.new)
+      form = env.merge("REQUEST_METHOD" => "POST", "QUERY_STRING" => "", "CONTENT_TYPE" => "application/x-www-form-urlencoded",
+                       "rack.input" => StringIO.new("text=a+%C3%A9".b))
+      puts [query, form].map { |request| app.call(request).then { |status, _, body| [status, body.join].join(" ") } }
+    RUBY
+    expect(ok).to be(true), out
+    expect(out.force_encoding("UTF-8").lines(chomp: true)).to eq(['200 {"text":"a é"}'] * 2)
   end
 
   # An error class compiled while the gem loads made later app models measurably slower

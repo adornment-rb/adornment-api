@@ -314,7 +314,7 @@ module Adornment
         # @param renderer [#openapi_ref] the app's error renderer, which documents error responses
         # @param casing [Symbol, nil] `App[casing:]`
         def initialize(handlers, info:, servers: nil, tag_docs: {}, renderer: Runtime::Renderers::Default::INSTANCE, casing: nil)
-          @handlers = handlers.reject { |handler| handler.metadata.hidden }
+          @handlers = handlers
           @renderer = renderer
           @info = info
           @servers = servers
@@ -392,7 +392,7 @@ module Adornment
 
         def default_tag(handler)
           name = (handler.endpoint.name || "default").split("::").last
-          name == "Endpoint" ? name : name.delete_suffix("Endpoint")
+          name.sub(/(?<=.)(?:Endpoint|Routes)\z/, "")
         end
 
         # A path parameter is always shown: the path has its name.
@@ -646,7 +646,7 @@ module Adornment
           # a selection reads the query string, which can fail to parse
           errors << RequestValidationError unless handler.plan.params.empty? && !selects?(handler)
           # Both are answered from the request's headers alone: a 415 also where no body is read.
-          errors.push(NotAcceptable, UnsupportedMediaType) if handler.negotiates?
+          errors.concat(handler.negotiation)
           errors.to_h { |klass| [klass, Runtime::BUILTIN_HEADER_SPECS.fetch(klass).headers] }
         end
 

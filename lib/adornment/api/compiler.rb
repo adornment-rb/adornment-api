@@ -193,13 +193,16 @@ module Adornment
         own.each { |ref| @graph.check_scopes(where, ref.target, ref.scopes) }
         dependencies = @graph.closure(needed)
         params = compiled.grep(Runtime::Param) + dependencies.flat_map { |klass| @graph.definitions.fetch(klass).params }
+        # with an `Around()` method, each dependency is built in its turn, before what takes it, and found in
+        # the request cache; without one, a dependency reached once needs no cache
+        around = dependencies.any? { |klass| @graph.definitions.fetch(klass).around }
         build = lambda do |solo|
-          entries.map { |target, scopes| @graph.node(target, own_scopes: scopes, solo: solo) } +
-            own.map { |ref| @graph.node(ref.target, name: ref.name, own_scopes: ref.scopes, cache: ref.cache, solo: solo) }
+          entries.map { |target, scopes| @graph.node(target, own_scopes: scopes, solo: solo, keep: around) } +
+            own.map { |ref| @graph.node(ref.target, name: ref.name, own_scopes: ref.scopes, cache: ref.cache, solo: solo, keep: around) }
         end
         roots = build.call(Dependencies::NO_SOLO)
-        solo = Dependencies.solo_keys(roots)
-        roots = build.call(solo) unless solo.empty? # a dependency reached once needs no request cache
+        solo = around ? Dependencies::NO_SOLO : Dependencies.solo_keys(roots)
+        roots = build.call(solo) unless solo.empty?
         params = Parameters.plan(where, params, template, @problems, reserved(roots, output))
         check_selection(where, params) if selects?(output)
         check_declared_scopes(where, roots)

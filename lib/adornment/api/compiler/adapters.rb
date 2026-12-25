@@ -61,9 +61,6 @@ module Adornment
           end
         end
 
-        # @return [Integer] the adapters built (the distinct validations)
-        def size = @entries.size
-
         private
 
         def build(field, casing)

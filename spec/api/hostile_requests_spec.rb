@@ -14,8 +14,9 @@ module HostileRequestsSpec
   DIGITS = ("9" * 1_000_000).freeze
   DEEP = 10_000
   WIDE = 50_000
-  # Generous: the slowest of these requests takes some tens of milliseconds on a laptop.
-  BUDGET = 2.0
+  # Generous: the slowest of these requests, 6 MB of JSON that is echoed, takes under a second on a laptop. Counting
+  # coverage makes it two to three times as long.
+  BUDGET = ENV["COVERAGE"] == "1" ? 6.0 : 3.0
 
   # What stands in a path's `{placeholder}`, already escaped.
   SEGMENTS = {
@@ -23,7 +24,7 @@ module HostileRequestsSpec
     "not UTF-8" => "%FF%FE",
     "NUL" => "a%00b",
     "long" => "a" * 10_000,
-    "long number" => "9" * 10_001,
+    "long number" => "9" * 1_000_000,
     "non-ASCII" => "%E2%82%AC",
     "overlong slash" => "%C0%AF",
     "dots" => "..%2F..%2Fetc%2Fpasswd",
@@ -55,7 +56,7 @@ module HostileRequestsSpec
   VALUES = {
     "not UTF-8" => BAD_TEXT,
     "NUL" => "a\0b",
-    "long number" => "9" * 10_001,
+    "long number" => "9" * 1_000_000,
     "infinity" => "Infinity",
     "not a number" => "NaN",
     "exponent" => "1e999",
@@ -310,6 +311,28 @@ module HostileRequestsSpec
     def body(parts) = { input: "#{parts.map { |part| "--#{BOUNDARY}\r\n#{part}" }.join}--#{BOUNDARY}--\r\n".b, "CONTENT_TYPE" => type }
   end
 
+  # Takes everything and answers with it, so that nothing is refused by a type.
+  class EchoEndpoint
+    include Adornment::API::Endpoint
+
+    class Echo
+      include Adornment::Model[]
+
+      Field Any
+      attr_reader :value
+    end
+
+    Post "/json/{id}"
+    Output Echo
+    Params id: Path[Any], value: Body[Any], q: Query[Any, default: nil], x_trace: Header[Any, default: nil], session: Cookie[Any, default: nil]
+    def json(id:, value:, q:, x_trace:, session:) = { value: [id, value, q, x_trace, session] }
+
+    Post "/form"
+    Output Echo
+    Params value: Form[Any], note: Form[Any, default: nil]
+    def form(value:, note:) = { value: [value, note] }
+  end
+
   RSpec.describe "hostile requests" do
     before do
       { "ParametersFixture" => "parameters_endpoint.rb", "OperationsFixture" => "operations_endpoint.rb", "ErrorsFixture" => "errors_endpoint.rb",
@@ -398,6 +421,12 @@ module HostileRequestsSpec
 
     it "the errors app answers every one of them as its document says, and in time" do
       found, count = problems(ErrorsFixture::App.new)
+      expect(found.first(20)).to eq([])
+      expect(count).to be > 300
+    end
+
+    it "an app that answers with whatever it was sent answers every one of them as its document says, and in time" do
+      found, count = problems(build(EchoEndpoint))
       expect(found.first(20)).to eq([])
       expect(count).to be > 300
     end

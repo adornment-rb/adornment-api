@@ -1,0 +1,30 @@
+# frozen_string_literal: true
+
+module <%= namespace %>
+  # In memory, so the API answers before there is a database. Replace the bodies of these methods.
+  class <%= klass %>Repository
+    ROWS = {} # rubocop:disable Style/MutableConstant
+    LOCK = Mutex.new
+    private_constant :ROWS, :LOCK
+
+    def all = LOCK.synchronize { ROWS.values.compact }
+
+    def find(id) = LOCK.synchronize { fetch(id) }
+
+    def create(attributes)
+      LOCK.synchronize do
+        id = ROWS.size + 1
+        ROWS[id] = { id: id, **attributes }
+      end
+    end
+
+    def update(id, changes) = LOCK.synchronize { ROWS[id] = fetch(id).merge(changes) }
+
+    # A deleted row leaves its place, so its id is not given again.
+    def delete(id) = LOCK.synchronize { fetch(id) && (ROWS[id] = nil) }
+
+    private
+
+    def fetch(id) = ROWS[id] || raise(<%= klass %>NotFoundError)
+  end
+end

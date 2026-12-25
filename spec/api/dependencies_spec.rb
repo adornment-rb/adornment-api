@@ -13,7 +13,7 @@ module DependenciesSpec
       klass = Class.new
       stub_const(name, klass)
       klass.include(R::Deps[])
-      klass.class_eval(&body)
+      klass.class_eval(&body) if body
       klass
     end
 
@@ -168,6 +168,26 @@ module DependenciesSpec
       )
     end
 
+    it "checks the request body across the action and its dependencies" do
+      dependency("Draft") { Params text: Body[String]; def initialize(text:) = text }
+      dependency("Titled") { Params title: Body[String, embed: true]; def initialize(title:) = title }
+      problems = registry_problems do
+        build(endpoint do
+          Post "/form"
+          Output nil, status: 204
+          Params draft: Dep[Draft], name: Form[String]
+          define_method(:form) { |draft:, name:| nil }
+
+          Post "/embedded"
+          Output nil, status: 204
+          Params titled: Dep[Titled], title: Body[String]
+          define_method(:embedded) { |titled:, title:| nil }
+        end)
+      end
+      expect(problems).to eq(["TestEndpoint#form: Body and Form/Upload parameters cannot be combined (a request has one body)",
+                              'TestEndpoint#embedded: title:, Titled#initialize title: all read the body key "title"'])
+    end
+
     describe "stubs (replacing a dependency in tests)" do
       let(:base) do
         out = self.out
@@ -245,6 +265,42 @@ module DependenciesSpec
         "dependency cycle: TestEndpoint#x -> CycleA -> CycleB -> CycleA"
       )
       expect(problems.grep(/cycle/).size).to eq(1)
+    end
+
+    # The problems of an app whose only action takes this dependency.
+    def problems_with(klass)
+      registry_problems do
+        build(endpoint do
+          Get "/x"
+          Output nil, status: 204
+          Params found: Dep[klass]
+          define_method(:x) { |found:| nil }
+        end)
+      end
+    end
+
+    it "reports a cycle that is all there is wrong" do
+      node = dependency("Node")
+      node.class_eval { Params parent: Dep[Node]; def initialize(parent:) = parent }
+      expect(problems_with(node)).to eq(["dependency cycle: TestEndpoint#x -> Node -> Node"])
+    end
+
+    it "reports a constructor parameter that cannot be read" do
+      model = stub_const("ItemIn", Models.build(name: String))
+      klass = dependency("Items") { Params items: Query[List[model]]; def initialize(items:) = items }
+      expect(problems_with(klass)).to contain_exactly(/\ATestEndpoint#x -> Items#initialize: items: Query\[T\] needs a scalar, a list of scalars/)
+    end
+
+    it "reports a Raises above no method" do
+      klass = dependency("Unfinished")
+      app = app_class(endpoint do
+        Get "/x"
+        Output nil, status: 204
+        Params found: Dep[klass]
+        define_method(:x) { |found:| nil }
+      end)
+      klass.class_eval { Raises R::NotFound }
+      expect(registry_problems { app.new }).to contain_exactly(/\ATestEndpoint#x -> Unfinished#initialize: Unfinished: 1 declaration\(s\) not attached/)
     end
 
     it "checks constructor signatures against Params when they are defined" do

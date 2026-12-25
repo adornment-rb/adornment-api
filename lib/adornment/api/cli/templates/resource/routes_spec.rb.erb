@@ -1,0 +1,43 @@
+# frozen_string_literal: true
+
+RSpec.describe <%= namespace %>::<%= routes %> do
+  let(:api) { Rack::MockRequest.new(<%= app %>.new) }
+  let(:valid) { <%= sample.empty? ? "{}" : "{ #{sample} }" %> }
+  let(:created) { JSON.parse(send_json("POST", "<%= path %>", valid).body) }
+
+  def send_json(verb, path, data) = api.request(verb, path, input: JSON.generate(data), "CONTENT_TYPE" => "application/json")
+
+  describe "GET <%= path %>" do
+    it "lists them" do
+      created
+      expect(JSON.parse(api.get("<%= path %>").body)).to include(created)
+    end
+  end
+
+  describe "GET <%= path %>/{id}" do
+    it("shows one") { expect(JSON.parse(api.get("<%= path %>/#{created['id']}").body)).to eq(created) }
+    it("answers 404 for an unknown id") { expect(api.get("<%= path %>/0").status).to eq(404) }
+  end
+
+  describe "POST <%= path %>" do
+    it "creates one" do
+      answer = send_json("POST", "<%= path %>", valid)
+      expect([answer.status, answer["Location"]]).to match([201, %r{\A<%= path %>/\d+\z}])
+    end
+
+    it("refuses a field it does not know") { expect(send_json("POST", "<%= path %>", { **valid, "no such field": 1 }).status).to eq(422) }
+  end
+
+  describe "PATCH <%= path %>/{id}" do
+    it "keeps what is not sent" do
+      answer = send_json("PATCH", "<%= path %>/#{created['id']}", valid.first(1).to_h)
+      expect([answer.status, JSON.parse(answer.body)]).to eq([200, created])
+    end
+  end
+
+  describe "DELETE <%= path %>/{id}" do
+    it "removes it" do
+      expect([api.delete("<%= path %>/#{created['id']}").status, api.get("<%= path %>/#{created['id']}").status]).to eq([204, 404])
+    end
+  end
+end

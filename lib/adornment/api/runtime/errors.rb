@@ -143,9 +143,6 @@ module Adornment
             end
             Entry.new(exception: mapping.exception, errors: [error].freeze, converter: -> (exc, _env) { build_error(error, block.call(exc)) },
                       location: location)
-          rescue Adornment::DefinitionError, Model::DefinitionError => e
-            problems << "#{location}: #{e.message}"
-            nil
           end
 
           # What `Raises` asks of an error: a status, and headers of known types.
@@ -178,7 +175,7 @@ module Adornment
               annotation.return_types.each { |error| check_answer("#{label}##{name}", error, problems) }
               Entry.new(exception: annotation.exception, errors: annotation.return_types.freeze,
                         converter: INVOKERS.fetch(method.arity).call(method),
-                        location: "#{label}##{name} (#{method.source_location&.join(':')})")
+                        location: "#{label}##{name} (#{Array(method.source_location).join(':')})")
             end
           end
         end

@@ -1,31 +1,15 @@
 # frozen_string_literal: true
 
-require "rack/mock"
+require_relative "../../benchmarks/apps"
+require_relative "../../benchmarks/cases"
+require_relative "../../benchmarks/roda_app"
 
 # benchmarks/roda_app.rb is the request benchmark app hand-written in Roda. The comparison is only
 # fair if both apps do the same checks, so the Roda app must answer every request like the
-# adornment-api app: the benchmark cases, and the failures each check produces.
+# adornment-api app: the measured ones, and the failures each check produces.
 RSpec.describe "the Roda benchmark app" do
-  before(:all) do
-    Object.const_set(:NS, Adornment::API) unless defined?(NS) # benchmarks/apps.rb is written against NS
-    require_relative "../../benchmarks/apps"
-    require_relative "../../benchmarks/roda_app"
-  end
-
   json = { "CONTENT_TYPE" => "application/json" }
-  bearer = { "HTTP_AUTHORIZATION" => "Bearer good", "HTTP_X_KEY" => "k" }
-  cases = {
-    # the benchmark cases (benchmarks/requests.rb)
-    "ping" => ["GET", "/ping", {}],
-    "item" => ["GET", "/items/3", {}],
-    "nested route" => ["GET", "/service-name/offices/1/services/7", {}],
-    "search" => ["GET", "/search?q=item&limit=5&tags=a&tags=c", { "HTTP_X_TRACE" => "t1", "HTTP_COOKIE" => "locale=de" }],
-    "create" => ["POST", "/items", json.merge(input: '{"name":"lamp","price":"12.5","tags":["a"],"dims":{"w":1,"h":2}}')],
-    "me" => ["GET", "/me", bearer],
-    "scoped" => ["GET", "/scoped", bearer],
-    "create invalid" => ["POST", "/items", json.merge(input: '{"price":"cheap","tags":"x","dims":{"w":"y"}}')],
-    "item missing" => ["GET", "/items/99", {}],
-    # every other check
+  other_requests = {
     "filler" => ["GET", "/filler3/5", {}],
     "filler negative" => ["GET", "/filler49/-2", {}],
     "filler not an integer" => ["GET", "/filler0/x", {}],
@@ -54,6 +38,7 @@ RSpec.describe "the Roda benchmark app" do
     "body not an object" => ["POST", "/items", json.merge(input: "[1]")],
     "body field types" => ["POST", "/items", json.merge(input: '{"name":1,"price":2,"note":null,"tags":[1,"b",null],"dims":[]}')],
     "body nulls" => ["POST", "/items", json.merge(input: '{"name":null,"price":null,"tags":null,"dims":{"w":1.0,"h":1.5},"note":3}')],
+    "body price as text" => ["POST", "/items", json.merge(input: '{"name":"a","price":"12.5","dims":{"w":1,"h":2}}')],
     "body empty object" => ["POST", "/items", json.merge(input: "{}")],
     "body extra keys" => ["POST", "/items", json.merge(input: '{"name":"a","price":1e2,"dims":{"w":"2","h":3},"note":"n","x":1}')],
     "no credentials" => ["GET", "/me", {}],
@@ -66,26 +51,27 @@ RSpec.describe "the Roda benchmark app" do
     "scoped without the bearer" => ["GET", "/scoped", { "HTTP_X_KEY" => "k" }]
   }
 
-  def answer(app, method, path, options)
-    errors = StringIO.new
-    env = Rack::MockRequest.env_for(path, { method: method, "rack.errors" => errors }.merge(options))
-    status, headers, body = app.call(env)
-    text = +""
-    body.each { |chunk| text << chunk }
-    body.close if body.respond_to?(:close)
-    compared = headers.to_h.transform_keys(&:downcase).slice("content-type", "www-authenticate", "allow")
-    [status, compared, text, errors.string.empty?]
+  def answer(app, method, path, env)
+    response = Rack::MockRequest.new(app).request(method, path, env)
+    [response.status, response.headers.to_h.transform_keys(&:downcase).slice("content-type", "www-authenticate", "allow"),
+     response.body, response.errors.empty?]
   end
 
-  cases.each do |name, (method, path, options)|
+  requests = BenchCases::ALL.merge(other_requests)
+
+  requests.each do |name, (method, path, env)|
     it "answers #{name} like the adornment-api app" do
-      expected = answer(BenchApps::APP, method, path, options)
-      expect(answer(RodaBench::APP, method, path, options)).to eq(expected)
+      expect(answer(RodaBench::APP, method, path, env)).to eq(answer(BenchApps::APP, method, path, env))
     end
   end
 
-  it "covers every status the app answers" do
-    statuses = cases.values.map { |(method, path, options)| answer(BenchApps::APP, method, path, options).first }
-    expect(statuses.uniq.sort).to eq([200, 201, 401, 404, 405, 422, 500])
+  it "answers the measured requests with the status they are listed with" do
+    statuses = BenchCases::ALL.transform_values { |(method, path, env)| answer(BenchApps::APP, method, path, env).first }
+    expect(statuses).to eq(BenchCases::ALL.transform_values(&:last))
+  end
+
+  it "is asked for every status the app has" do
+    statuses = requests.values.map { |(method, path, env)| answer(BenchApps::APP, method, path, env).first }
+    expect(statuses.uniq).to contain_exactly(200, 201, 401, 404, 405, 422, 500)
   end
 end

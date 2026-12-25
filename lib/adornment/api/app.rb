@@ -109,8 +109,9 @@ module Adornment
         @not_found = prerender(NotFound.new)
         @method_not_allowed = (@router.allowed_sets | [DOCS_VERBS]).to_h { |verbs| [verbs, prerender(method_not_allowed(verbs))] }.freeze
         info = config.info_for(self.class)
-        @openapi = config.openapi_url && OpenAPI::Generator.new(@operations, info: info, servers: config.servers, tag_docs: config.tag_docs,
-                                                                             renderer: @reporter.renderer, casing: config.casing_style).document
+        shown = @operations.reject { |operation| operation.metadata.hidden }
+        @openapi = config.openapi_url && OpenAPI::Generator.new(shown, info: info, servers: config.servers, tag_docs: config.tag_docs,
+                                                                       renderer: @reporter.renderer, casing: config.casing_style).document
         @docs = @openapi && Runtime::Docs.routes(@openapi, config, info[:title])
         freeze
       end

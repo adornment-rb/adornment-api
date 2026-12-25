@@ -4,7 +4,7 @@
 module ArchitectureSpec
   include Adornment::API::Parameters
 
-  require "prism"
+  PARSER = defined?(::Ruby::Prism) ? ::Ruby::Prism : (require("prism"); ::Prism)
 
   # The guarantees of the build/request split (docs/architecture.md): everything is decided when the
   # app is built; a request runs only compiled objects.
@@ -118,7 +118,7 @@ module ArchitectureSpec
           reads << methods.map { |owner, name, _| [owner, name] }
           original.call(methods)
         end
-        stub_const("Prism", Module.new) if defined?(Prism) # any parse attempt would fail
+        %i[parse parse_file].each { |method| expect(PARSER).not_to receive(method) }
         build(full_endpoint, strict: true, lint: false)
         expect(reads.size).to eq(2) # the actions, then the Paging constructor
         expect(reads.last).to eq([[Paging, :initialize]])

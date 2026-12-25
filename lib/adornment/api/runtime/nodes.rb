@@ -88,6 +88,49 @@ module Adornment
           @target.new(**kwargs)
         end
       end
+
+      # A dependency class with an `Around()` method. {Plan} opens it before it builds what comes after
+      # it; from then on it resolves to the instance the method runs on.
+      class AroundNode < ClassNode
+        # @param around [Symbol] the method
+        def initialize(around:, **node)
+          @around = around
+          super(**node)
+        end
+
+        def resolve(ctx) = ctx.cache.fetch(@key)
+
+        # Builds the instance and runs the block inside its method.
+        # @return [Object] what the block returned; the method's own value is not used
+        # @raise [Error] when the method does not yield, yields again, or keeps an exception of the
+        #   block to itself: there is no response then
+        def open(ctx)
+          instance = ctx.cache[@key] = build(ctx)
+          yielded = done = false
+          value = failure = nil
+          instance.__send__(@around) do
+            raise Error, "#{label} yielded twice: the action runs once" if yielded
+
+            yielded = true
+            value = yield
+            done = true
+            nil
+          rescue Exception => e # rubocop:disable Lint/RescueException -- only noted, for the message below
+            failure = e
+            raise
+          end
+          return value if done
+
+          raise Error, "#{label} did not yield: the action did not run" unless yielded
+
+          kept = failure.is_a?(HTTPError) ? failure.class : failure.inspect # an HTTPError may hold what the client sent
+          raise Error, "#{label} did not raise again what it rescued: #{kept}", cause: failure
+        end
+
+        private
+
+        def label = "#{@target.name || @target.inspect}##{@around}"
+      end
     end
   end
 end

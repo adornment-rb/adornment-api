@@ -95,6 +95,19 @@ module OpenapiSpec
         expect(JSONSchemer.openapi(doc).validate.map { |e| e.slice("error", "data_pointer") }).to eq([])
       end
 
+      it "tags an operation without tags with its class's name, without Routes or Endpoint at its end" do
+        names = %w[Shop::ItemsRoutes OrdersEndpoint Routes Endpoint Reports]
+        classes = names.map do |name|
+          endpoint(name) do
+            Get "/#{name.downcase.tr(':', '-')}"
+            Output nil, status: 204
+            def show = nil
+          end
+        end
+        tags = build(*classes).openapi["paths"].values.map { |path| path.dig("get", "tags") }
+        expect(tags.flatten).to match_array(%w[Items Orders Routes Endpoint Reports])
+      end
+
       it "documents App[info:, servers:, tag_docs:]" do
         expect(doc["info"]).to eq("title" => "Operations", "version" => "2.0", "description" => "Phase 2 features")
         expect(doc["servers"]).to eq([{ "url" => "https://api.example.com", "description" => "production" }])

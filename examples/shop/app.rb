@@ -7,13 +7,13 @@
 #   domain/         domain errors, plain Ruby
 #   errors/         the API's errors, mapped from the domain errors (`from`, PaymentErrorHandlers)
 #   validators/     the app's own parameter check (NoBlank)
-#   dto/            requests (validated input) and responses (what is sent back), JSON:API resources
+#   schemas/        requests (validated input) and responses (what is sent back), JSON:API resources
 #   repositories/   the only code that touches the store
 #   services/       the payment provider, the currency converter and Google's token check
 #   dependencies/   who is calling (security schemes, CurrentUser, RequireUser, RequireAdmin,
 #                   GoogleAccount), the login throttle and read-only mode
-#   endpoints/      the operations
-#   shop_app.rb     the app: the endpoints it mounts, its OpenAPI info, app-wide settings
+#   routes/         the operations
+#   shop_app.rb     the app: the routes it mounts, its OpenAPI info, app-wide settings
 #
 # What /docs says of a model, a field, a response or an error is its `description:`, beside the
 # declaration; comments are for who reads the code.
@@ -41,14 +41,17 @@ module Shop
 
   # Requires files through the reloader, each once (LOADER.require alone would load a file again
   # after a sibling required it, and that sibling would keep the old class). A folder's files load
-  # alphabetically. Each file defines one constant, named after it (dto/item_response.rb:
-  # Shop::ItemResponse); naming it keeps a file that requires a sibling from owning the sibling's.
+  # alphabetically. Each file defines one constant, named after it (schemas/item_response.rb:
+  # Shop::ItemResponse, routes/items.rb: Shop::ItemsRoutes); naming it keeps a file that requires a
+  # sibling from owning the sibling's.
   # @param paths [Array<String>] files and folders
   def self.require_files(*paths)
     paths.flat_map { |path| File.directory?(path) ? Dir[File.join(path, "*.rb")] : [path] }.each do |file|
       next if $LOADED_FEATURES.include?(File.realpath(file))
 
-      LOADER.require(file) { |path| "Shop::#{File.basename(path, '.rb').split('_').map(&:capitalize).join}" }
+      LOADER.require(file) do |path|
+        "Shop::#{File.basename(path, '.rb').split('_').map(&:capitalize).join}#{'Routes' if File.dirname(path).end_with?('/routes')}"
+      end
     end
   end
 
@@ -61,7 +64,7 @@ module Shop
   end
 
   # The layers, in the order they build on each other.
-  LAYERS = %w[records store.rb domain errors validators dto repositories services dependencies endpoints shop_app.rb]
+  LAYERS = %w[records store.rb domain errors validators schemas repositories services dependencies routes shop_app.rb]
            .map { |path| File.join(__dir__, path) }.freeze
 
   # A class body keeps the classes it names (`Output ItemResponse`, `from RecordNotFound`,

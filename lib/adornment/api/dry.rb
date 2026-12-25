@@ -102,7 +102,7 @@ module Adornment
 
         def issue(message, input)
           path = message.path.compact
-          predicate = message.respond_to?(:predicate) ? message.predicate : nil
+          predicate = message.predicate # nil for a contract rule's own message
           # The client's value, not dry's coerced one; for a missing key, the object it is missing from.
           raw = Schema.dig(input, predicate == :key? ? path[0...-1] : path)
           Issue.new(type: predicate ? predicate.to_s : "rule", path: path, message: message.text, input: raw)

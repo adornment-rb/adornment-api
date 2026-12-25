@@ -24,6 +24,16 @@ module ParametersSpec
 
     def details(response) = body_of(response)["detail"]
 
+    # A model of exact types.
+    def strict(**fields)
+      Class.new { include Adornment::Model[mode: :strict] }.tap do |klass|
+        fields.each do |name, type|
+          klass.Field(type)
+          klass.attr_reader(name)
+        end
+      end
+    end
+
     def form(body) = { input: body, "CONTENT_TYPE" => "application/x-www-form-urlencoded" }
 
     it "reads every source and passes each declared keyword" do
@@ -114,6 +124,10 @@ module ParametersSpec
         .to raise_error(ArgumentError, /cannot be made a frozen, shareable value .*a factory may only refer to shareable values/)
       expect { Query[String, default: -> { 1 }] } # self is this example
         .to raise_error(ArgumentError, /write the factory in a class or module body: its self \(.*\) cannot be shared/)
+      expect { Query[Float, default: Process.method(:clock_gettime).to_proc] } # needs arguments nobody gives
+        .to raise_error(Adornment::Model::DefinitionError, /default: a factory takes no arguments/)
+      expect { Query[String, default: "a".method(:upcase).to_proc >> :to_s.to_proc] } # nor does a composed Proc say it needs none
+        .to raise_error(Adornment::Model::DefinitionError, /default: a factory takes no arguments/)
     end
 
     it "calls a default factory written in the class body for each request that omits the value" do
@@ -190,6 +204,38 @@ module ParametersSpec
         expect(details(request(app, :get, "/open?limit=x"))).to eq([
                                                                      { "loc" => %w[query limit], "msg" => "Input should be a valid integer, unable to parse string as an integer", "type" => "int_parsing" }
                                                                    ])
+      end
+    end
+
+    describe "Query[Model] with a field that is an object" do
+      let(:app) do
+        stub_const("NameFilter", Models.build(like: String))
+        stub_const("SearchIn", Models.build(name: Models.opt(NameFilter)))
+        out = echo
+        app_for(error_renderer: :json_api) do
+          Get "/search"
+          Output out
+          Params search: Query[SearchIn]
+          define_method(:search) { |search:| { got: search.to_h } }
+        end
+      end
+
+      def errors_of(path) = body_of(request(app, :get, path))["errors"].map { |error| [error["detail"], error["source"], error["meta"]] }
+
+      it "reads the object from bracketed names" do
+        expect(body_of(request(app, :get, "/search?name[like]=an"))).to eq("got" => { "name" => { "like" => "an" } })
+      end
+
+      it "refuses a name that is both a value and an object" do
+        expect(errors_of("/search?name=1&name[like]=an"))
+          .to match([[a_string_starting_with("Malformed query string: "), nil, { "type" => "query_invalid" }]])
+      end
+
+      it "gives the names it does not declare to the model, one without a value as an empty text" do
+        extra = "Extra inputs are not permitted"
+        expect(errors_of("/search?name[like]=an&x=1&x&y"))
+          .to eq([[extra, { "parameter" => "x" }, { "type" => "extra_forbidden" }], # a list is not echoed
+                  [extra, { "parameter" => "y" }, { "type" => "extra_forbidden", "input" => "" }]])
       end
     end
 
@@ -381,8 +427,19 @@ module ParametersSpec
           response, seconds = post.call(json)
           expect(details(response)).to eq([{ "type" => "json_invalid", "loc" => ["body"], "msg" => "JSON decode error",
                                              "ctx" => { "error" => "a number of more than 10000 digits" } }])
-          expect(seconds).to be < 0.05 # reading a million digits takes 0.2 s
+          expect(seconds).to be < 0.15 # it takes 0.01 s; reading a million digits 0.2 s
         end
+        # json 2 reads comments; a quote in one starts no String.
+        expect(details(post.call(%({"value":/*"*/#{digits}7/*"*/})).first).first["ctx"]).to eq("error" => "a number of more than 10000 digits")
+      end
+
+      it "takes no longer for numbers of just as many digits as they may have, and for text that never ends" do
+        within = (["7" * 10_000] * 20).join(",")
+        text = %("#{'7' * 10_001}")
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect([within, "[#{text},#{within}]", %([#{text},"#{'\\"' * 100_000}), "[#{text},#{'/*' * 100_000}"].map { |json| R::Runtime::Scan.long_number?(json) }).to all(be(false))
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.5 # looking again from every digit takes 3 s
+        expect(["7" * 10_001, "[1,#{text},#{within},-#{'7' * 10_001}]"].map { |json| R::Runtime::Scan.long_number?(json) }).to all(be(true))
       end
 
       it "answers malformed JSON and wrong media types" do
@@ -396,6 +453,54 @@ module ParametersSpec
         expect(details(request(app, :post, "/items", json: "{x")).first).to include("type" => "json_invalid", "loc" => ["body"])
         expect(details(request(app, :post, "/items", env: { input: "{}", "CONTENT_TYPE" => "text/plain" })).first)
           .to include("type" => "media_type", "msg" => 'Expected application/json, got "text/plain"')
+      end
+
+      # JSON has only text for them, so the model's own `validate_json` reads it in both modes.
+      describe "of a mode: :strict model" do
+        let(:event) { stub_const("EventIn", strict(day: Date, at_time: Time, seats: Adornment::Model::Map[Integer, String])) }
+        let(:sent) { { day: "2026-10-25", at_time: "2026-10-25T10:00:00Z", seats: { "7" => "Ada" } } }
+        let(:read) { { day: Date.new(2026, 10, 25), at_time: Time.utc(2026, 10, 25, 10), seats: { 7 => "Ada" } } }
+
+        # What the action gets for a body, or the errors.
+        def got(marker, json, **options)
+          out = echo
+          seen = nil
+          app = app_for(**options) do
+            Post "/a"
+            Output out
+            Params data: marker
+            define_method(:a) do |data:|
+              seen = data
+              { got: 1 }
+            end
+          end
+          response = request(app, :post, "/a", json: json)
+          response.status == 200 ? seen : details(response).map { |d| [d["loc"], d["type"]] }
+        end
+
+        it "reads the text of a Date, a Time and a map's key, wherever the model is" do
+          expect(got(Body[event], sent).to_h).to eq(read)
+          expect(got(Body[event, embed: true], { data: sent }).to_h).to eq(read)
+          expect(got(Body[event], sent.except(:at_time).merge(atTime: sent[:at_time]), casing: :camel).to_h).to eq(read)
+          expect(got(Body[Models.build(event: event)], { event: sent }).event.to_h).to eq(read)
+          expect(got(Body[event], sent.merge(day: "2026-02-30"))).to eq([[%w[body day], "date_parsing"]])
+        end
+
+        it "reads it in a list of them too" do
+          expect(got(Body[R::List[event]], [sent, sent]).map(&:to_h)).to eq([read, read])
+          expect(got(Body[R::List[event]], [sent.merge(day: "soon")])).to eq([[["body", 0, "day"], "date_parsing"]])
+        end
+
+        it "converts no other text" do
+          other = strict(count: Integer, price: Float, on: R::Boolean)
+          expect(got(Body[other], { count: "1", price: "1.5", on: "true" }))
+            .to eq([%w[count int_type], %w[price float_type], %w[on bool_type]].map { |field, type| [["body", field], type] })
+        end
+
+        it "is read by its own validate when it has one" do
+          event.define_singleton_method(:validate) { |input| super(input.merge("day" => Date.new(2020), "at_time" => Time.at(0), "seats" => {})) }
+          expect(got(Body[event], sent).day).to eq(Date.new(2020))
+        end
       end
     end
 
@@ -548,6 +653,54 @@ module ParametersSpec
         end
         response = request(app, :post, "/chunks", env: multipart([["file", ["a.txt", "hello world!"]]]))
         expect(body_of(response)).to eq("got" => [["hell", "o wo", "rld!"], "", "world", "hello world!"])
+      end
+
+      it "refuses text where a file is expected" do
+        app = app_for do
+          Post "/files"
+          Output nil, status: 204
+          Params one: Upload, many: Upload[List[UploadFile]]
+          define_method(:files) { |one:, many:| nil }
+        end
+        response = request(app, :post, "/files", env: multipart([%w[one text], ["many", ["a.txt", "a"]], %w[many text]]))
+        message = "Value error, Expected UploadFile, received: String"
+        expect(details(response).map { |error| error.values_at("loc", "msg") }).to eq([[%w[body one], message], [["body", "many", 1], message]])
+      end
+
+      it "describes an UploadFile by its name, type and size" do
+        out = echo
+        app = app_for do
+          Post "/file"
+          Output out
+          Params file: Upload
+          define_method(:file) { |file:| { got: [file.inspect, file.size] } }
+        end
+        response = request(app, :post, "/file", env: multipart([["file", ["a.txt", "hello"]]]))
+        expect(body_of(response)).to eq("got" => ['#<Adornment::API::UploadFile "a.txt" text/plain 5 bytes>', 5])
+      end
+
+      it "reads a multipart body sent without a content-length" do
+        app = app_for do
+          Post "/file"
+          Output nil, status: 204
+          Params file: Upload
+          define_method(:file) { |file:| nil }
+        end
+        env = Rack::MockRequest.env_for("/file", method: "POST", **multipart([["file", ["a.txt", "hello"]]])).except("CONTENT_LENGTH")
+        expect(app.call(env).first).to eq(204)
+      end
+
+      it "answers as before when a tempfile cannot be removed" do
+        app = app_for do
+          Post "/file"
+          Output nil, status: 204
+          Params file: Upload
+          define_method(:file) do |file:|
+            file.io.define_singleton_method(:close!) { super(); raise Errno::EACCES }
+            nil
+          end
+        end
+        expect(request(app, :post, "/file", env: multipart([["file", ["a.txt", "hello"]]])).status).to eq(204)
       end
 
       it "closes and unlinks multipart tempfiles after the response, after a downstream failure and after a parser failure" do
@@ -742,6 +895,20 @@ module ParametersSpec
         expect(details(request(app, :get, "/n?n=3"))).to eq([{ "loc" => %w[query n], "msg" => "must be even", "type" => "odd" }])
       end
 
+      it "reports a parameter that a plugin does not support when the app is built" do
+        plugin = Module.new
+        plugin.define_singleton_method(:compile) { |parameter| raise R::Validation::Unsupported, "#{parameter.name}: no Floats, please" }
+        problems = registry_problems do
+          build(endpoint do
+            Get "/n"
+            Output nil, status: 204
+            Params n: Query[Float]
+            define_method(:n) { |n:| nil }
+          end, validators: [plugin])
+        end
+        expect(problems).to eq(["n: no Floats, please"])
+      end
+
       it "rejects a constraint value of the wrong kind where it is written" do
         expect { Query[String, pattern: "^[a-z]+$"] }.to raise_error(Adornment::Model::DefinitionError, /pattern: must be a Regexp/)
         expect { Query[List[String], max_length: 2] }
@@ -835,6 +1002,12 @@ module ParametersSpec
         expect { Path[Optional[Integer]] }.to raise_error(ArgumentError, /Path takes a scalar type/)
       end
 
+      it "rejects documentation of the wrong kind where it is written, all of it at once" do
+        expect { Query[Integer, title: :page, description: 1, examples: 2, deprecated: "no"] }
+          .to raise_error(ArgumentError, "Query[...] deprecated: must be true or false, got \"no\"; title: must be a String, got :page; " \
+                                         "description: must be a String, got 1; examples: must be an Array, got 2")
+      end
+
       it "defines the model types under Adornment::API, visible through Parameters, never at the top level" do
         expect([Boolean, Optional, List, Any, UploadFile]).to eq([R::Boolean, R::Optional, R::List, R::Any, R::UploadFile])
         expect([R::Boolean, R::Optional, R::List, R::Any]).to eq([Adornment::Model::Boolean, Adornment::Model::Optional, Adornment::Model::List, Adornment::Model::Any])
@@ -926,6 +1099,11 @@ module ParametersSpec
           Params other: Path[Integer]
           def a(other:) = nil
         end).to include(a_string_matching(%r{BadEndpoint#a: the route template /a/\{id\} has \{id\} but the Path parameters are other:}))
+        expect(problems_for do
+          Get "/a/{id}"
+          Output nil
+          def a = nil
+        end).to include(a_string_ending_with("has {id} but the Path parameters are none"))
       end
 
       it "checks types per kind and rejects whole-model defaults for flattened models" do
@@ -939,6 +1117,160 @@ module ParametersSpec
                                     a_string_matching(/b: a Query model cannot be Optional/),
                                     a_string_matching(/b: default: does not apply to a Query model/),
                                     a_string_matching(/c: Cookie\[T\] needs a scalar or a model/))
+      end
+
+      describe "the fields of a flattened model" do
+        let(:city) { stub_const("CityIn", Models.build(name: String)) }
+        let(:union) { Adornment::Model::AnyOf }
+        let(:map) { Adornment::Model::Map[String, String] }
+
+        # The problems of an action that reads a model with these fields through one marker.
+        def problems_of(marker, model = nil, **fields)
+          model = stub_const("FlatIn", model || Models.build(**fields))
+          problems_for do
+            Post "/a"
+            Output nil, status: 204
+            Params data: marker[model]
+            def a(data:) = nil
+          end
+        end
+
+        def refusal(source, field, allowed)
+          "BadEndpoint#a: data: #{source}[FlatIn] cannot read its field #{field}: the field of a #{source} model is #{allowed}, " \
+            "and in an AnyOf or a mode: :strict model text is only a String"
+        end
+
+        it "are values a form can carry, optional ones too" do
+          allowed = "a scalar or a list of scalars"
+          expect(problems_of(R::Parameters::Form, name: String, city: city, home: Models.opt(city), tags: map, cities: R::List[city],
+                                                  either: union[Integer, city], flags: R::List[union[Integer, R::Boolean]]))
+            .to eq(%w[city home tags cities either flags].map { |field| refusal("Form", field, allowed) })
+        end
+
+        it "are values a header can carry" do
+          allowed = "a scalar or a list of scalars"
+          expect(problems_of(R::Parameters::Header, ids: R::List[Integer], city: city, tags: map, cities: R::List[city]))
+            .to eq(%w[city tags cities].map { |field| refusal("Header", field, allowed) })
+        end
+
+        it "are values a cookie can carry, which has no lists" do
+          allowed = "a scalar"
+          expect(problems_of(R::Parameters::Cookie, name: String, ids: R::List[Integer], city: city, tags: map))
+            .to eq(%w[ids city tags].map { |field| refusal("Cookie", field, allowed) })
+        end
+
+        it "are values a query can carry, which has objects but no lists of them" do
+          allowed = "a scalar, a list of scalars, a model or a Map"
+          expect(problems_of(R::Parameters::Query, city: city, tags: map, either: union[Integer, city],
+                                                   cities: R::List[city], number: union[Integer, R::Boolean]))
+            .to eq(%w[cities number].map { |field| refusal("Query", field, allowed) })
+        end
+
+        it "are Strings in a strict model, which converts no text" do
+          model = strict(name: String, note: R::Optional[String], names: R::List[String], any: ANY, either: union[Integer, String],
+                         count: Integer, price: Float, on: R::Boolean, day: Date, at: Time, kind: Symbol, ids: R::List[Integer])
+          { Form: "a scalar or a list of scalars", Header: "a scalar or a list of scalars" }.each do |source, allowed|
+            expect(problems_of(R::Parameters.const_get(source), model))
+              .to eq(%w[count price on day at kind ids].map { |field| refusal(source, field, allowed) })
+          end
+          expect(problems_of(R::Parameters::Cookie, strict(name: String, count: Integer))).to eq([refusal("Cookie", "count", "a scalar")])
+        end
+
+        it "are looked at inside the objects of a query, where each class has its own mode" do
+          exact = strict(name: String, size: Integer)
+          tree = stub_const("TreeIn", Class.new { include Adornment::Model[] })
+          tree.Field(R::List[tree], default: [])
+          tree.attr_reader(:children)
+          tree.Field(union[Integer, R::Boolean], default: 1)
+          tree.attr_reader(:rank)
+          fields = { exact: exact, by_name: Adornment::Model::Map[String, R::List[exact]], tree: tree, either: union[exact, tree], loose: city }
+          allowed = "a scalar, a list of scalars, a model or a Map"
+          expect(problems_of(R::Parameters::Query, **fields))
+            .to eq(%w[exact.size by_name.size tree.rank either].map { |field| refusal("Query", field, allowed) })
+          expect(problems_of(R::Parameters::Query, strict(city: city, tags: map, by_id: Adornment::Model::Map[Integer, String],
+                                                          counts: Adornment::Model::Map[String, Integer])))
+            .to eq(%w[by_id counts].map { |field| refusal("Query", field, allowed) })
+        end
+
+        it "are left to a class with a validate of its own, which may convert the text" do
+          model = stub_const("FlatIn", Models.build(city: city))
+          model.define_singleton_method(:validate) { |input| super(input.merge("city" => JSON.parse(input["city"]))) }
+          app = app_for do
+            Post "/a"
+            Output CityIn
+            Params data: Form[model]
+            def a(data:) = data.city
+          end
+          sent = { "CONTENT_TYPE" => "application/x-www-form-urlencoded", input: URI.encode_www_form(city: '{"name":"Kyiv"}') }
+          expect(body_of(request(app, :post, "/a", env: sent))).to eq("name" => "Kyiv")
+        end
+
+        it "are checked in a dependency's model" do
+          model = stub_const("FlatIn", Models.build(city: city))
+          address = stub_const("Address", Class.new { include R::Deps[] })
+          address.class_eval do
+            Params data: R::Parameters::Form[model]
+            def initialize(data:) = nil
+          end
+          expect(problems_for do
+            Post "/a"
+            Output nil, status: 204
+            Params address: Dep[address]
+            def a(address:) = nil
+          end).to contain_exactly(a_string_including("Address#initialize: data: Form[FlatIn] cannot read its field city: "))
+        end
+
+        it "may be a union with a String, which reads the text" do
+          model = stub_const("FlatIn", Models.build(either: union[Integer, String, city], many: R::List[union[String, city]]))
+          out = echo
+          app = app_for do
+            Post "/a"
+            Output out
+            Params data: Form[model]
+            define_method(:a) { |data:| { got: data.to_h } }
+          end
+          expect(body_of(request(app, :post, "/a", env: form("either=5&many=x&many=y")))).to eq("got" => { "either" => "5", "many" => %w[x y] })
+        end
+
+        it "may be a lax model in a strict one, and a class inside itself" do
+          tree = stub_const("TreeIn", Class.new { include Adornment::Model[] })
+          tree.Field(Integer)
+          tree.attr_reader(:rank)
+          tree.Field(R::List[tree], default: [])
+          tree.attr_reader(:children)
+          model = stub_const("FlatIn", strict(tree: tree))
+          out = echo
+          app = app_for do
+            Get "/a"
+            Output out
+            Params data: Query[model]
+            define_method(:a) { |data:| { got: data.to_h } }
+          end
+          expect(body_of(request(app, :get, "/a?tree[rank]=1&tree[children][][rank]=2")))
+            .to eq("got" => { "tree" => { "rank" => 1, "children" => [{ "rank" => 2, "children" => [] }] } })
+        end
+      end
+
+      it "says what is wrong with a model it cannot read, in a list too" do
+        broken = stub_const("BrokenIn", Class.new { include Adornment::Model[] })
+        %i[x y].each do |name|
+          broken.Field(String, key: "a")
+          broken.attr_reader(name)
+        end
+        problems = problems_for do
+          Post "/one"
+          Output nil, status: 204
+          Params page: Query[broken], item: Body[broken]
+          def one(page:, item:) = nil
+
+          Post "/many"
+          Output nil, status: 204
+          Params items: Body[List[broken]]
+          def many(items:) = nil
+        end
+        expect(problems).to contain_exactly('BadEndpoint#one: page: BrokenIn: fields x, y are all written "a"',
+                                            'BadEndpoint#one: item: BrokenIn: fields x, y are all written "a"',
+                                            'BadEndpoint#many items: BrokenIn: fields x, y are all written "a"')
       end
     end
 

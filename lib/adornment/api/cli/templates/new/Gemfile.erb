@@ -1,0 +1,12 @@
+# frozen_string_literal: true
+
+source "https://rubygems.org"
+
+gem "adornment-api", "~> <%= Adornment::API::VERSION[/\A\d+\.\d+/] %>", ">= <%= Adornment::API::VERSION %>"
+gem "puma"
+gem "rackup"
+gem "zeitwerk"
+
+group :test do
+  gem "rspec"
+end

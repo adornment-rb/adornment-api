@@ -281,8 +281,20 @@ module CasingSpec
         Get "/odd"
         Output UserOut, casing: :upper
         def odd = nil
+
+        Get "/list"
+        Output [String], casing: :camel
+        def list = nil
+
+        Get "/any"
+        Output R::AnyOf[UserOut, String], casing: :camel
+        def any = nil
       end
       expect(registry_problems { build(bad) }).to contain_exactly(
+        "CasingBad#list: Output 200: String has no registered schema adapter",
+        "CasingBad#list: Output 200: casing: applies to Model classes, not to String",
+        "CasingBad#any: Output 200: String has no registered schema adapter",
+        "CasingBad#any: Output 200: casing: applies to Model classes, not to String",
         "CasingBad#none: Output 204: casing: applies to JSON bodies of models, not to nil",
         "CasingBad#odd: Output 200: casing: must be one of :declared, :snake, :camel, :pascal, :kebab, got :upper"
       )
@@ -352,6 +364,19 @@ module CasingSpec
       expect(registry_problems { build(query) }).to eq(["CasingQuery#q: page: casing: applies to Query models, not to Integer"])
     end
 
+    it "is a definition problem for a style that does not exist, where the parameter is written" do
+      expect { Query[UserIn, casing: :upper] }
+        .to raise_error(ArgumentError, "Query[...] casing: must be one of :declared, :snake, :camel, :pascal, :kebab, got :upper")
+    end
+
+    it "is a definition problem for a class whose engine compiles no casings" do
+      model = stub_const("EngineIn", Models.build(line_one: String))
+      model.__model_compile!
+      allow(Adornment::Model::Engine).to receive(:fetch).and_return(Module.new) # an engine that has none
+      expect { R::ModelAdapter.new(model, casing: :camel) }
+        .to raise_error(Adornment::Model::DefinitionError, /does not support casings, used by EngineIn/)
+    end
+
     it "is a definition problem when a casing names two fields alike" do
       clash = Class.new do
         include Adornment::Model[]
@@ -369,6 +394,19 @@ module CasingSpec
         def clash(lines:) = nil
       end
       expect(registry_problems { build(bad) }.join).to match(/lines: .*fields :line_1 and :line1 are both "line1" in camel casing/)
+
+      stub_const("TakenError", Class.new(R::HTTPError[status: 409]))
+      %i[line_1 line1].each do |name|
+        TakenError.Field(Integer)
+        TakenError.attr_reader(name)
+      end
+      taken = endpoint("CasingTaken") do
+        Get "/taken"
+        Output nil, status: 204
+        Raises TakenError
+        def taken = nil
+      end
+      expect(registry_problems { build(taken, casing: :camel) }).to contain_exactly(a_string_matching(/\ATakenError: .*fields :line_1 and :line1 are both "line1"/))
     end
 
     it "documents a model in one component when the style renames nothing, a list body included" do
