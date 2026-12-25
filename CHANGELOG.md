@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Removed: `JSONAPI.errors(errors, meta:)`, which put a list of Hashes in `{ errors: [...], meta: ... }` and
+  was not used by the gem. Write that Hash where you called it.
+- Fixed: the pointer of an error in a JSON:API request. A `null` among the links of a to-many
+  relationship is named with its place (`/data/relationships/tags/data/1`, it was
+  `/data/relationships/tags`), and an error about a whole related resource points at the resource
+  (`/included/0`, or its link when only the link was sent), not at its `attributes`.
+- Fixed: `Body[List[ItemIn]]` with an `ItemIn` that does not compile is reported with the model's own
+  problem at boot, as `Body[ItemIn]` is.
+- Faster: the 422 for a request that does not fit. Its error is built without validating the details the
+  app has just collected.
+
 ## 0.1.4 (2026-12-24)
 
 An error's settings go in brackets, an error format of your own is a small class, and the OpenAPI

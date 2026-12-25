@@ -309,6 +309,7 @@ module HTTPErrorSpec
         twice = a_string_matching(/\AOrders::Twice mapped 2 times: A \(.*_spec\.rb:\d+\), B \(.*_spec\.rb:\d+\)\z/)
         expect(registry_problems { app_for(raises: [A, B]) { { v: 1 } } }).to contain_exactly(twice)
         expect(registry_problems { app_for(raises: [Orders::Twice]) { { v: 1 } } }).to contain_exactly(twice) # the exception, named
+        expect(registry_problems { app_for(raises: [Orders::Twice, A, B]) { { v: 1 } } }).to contain_exactly(twice) # both: once
       end
 
       it "takes no class it would never answer: an HTTPError, a wrong return value, what is not an error" do
@@ -369,6 +370,14 @@ module HTTPErrorSpec
         expect(errors.string).to include("TypoError (", "failed on Orders::Typo: Adornment::Model::ValidationError", "http_error_spec.rb")
         expect { get(app_for(raises: [TypoError], strict: true) { raise Orders::Typo }) }
           .to raise_error(Adornment::Model::ValidationError, /skuu: Extra inputs are not permitted/)
+      end
+
+      it "answers a block that returns no Hash with a 500" do
+        stub_const("Orders::Text", Class.new(StandardError))
+        stub_const("TextError", Class.new(R::HTTPError[status: 409]) { from(Orders::Text, &:message) })
+        errors = StringIO.new
+        expect(get(app_for(raises: [TextError]) { raise Orders::Text }, errors).status).to eq(500)
+        expect(errors.string).to include("the from block must return a Hash of TextError field values, got String")
       end
     end
 
@@ -502,6 +511,8 @@ module HTTPErrorSpec
         stub_const("Plain", Models.build(v: ANY))
         expect { define.call { ExceptionHandler(Billing::RateLimited, Plain); def a(exc) = exc } }
           .to raise_error(Adornment::DefinitionError, /declares Plain, which is not an Adornment::API::HTTPError/)
+        expect { define.call { ExceptionHandler(Billing::RateLimited, []); def none(exc) = exc } }
+          .to raise_error(Adornment::DefinitionError, /declares no return type, which is not an Adornment::API::HTTPError/)
         expect { define.call { ExceptionHandler(Billing::RateLimited, TooManyRequests); def b(exc, request, extra) = exc } }
           .to raise_error(Adornment::DefinitionError, /expected \(exc\) or \(exc, request\)/)
         expect { define.call { ExceptionHandler(:nope, TooManyRequests); def c(exc) = exc } }
@@ -545,6 +556,8 @@ module HTTPErrorSpec
         stub_const("Empty", Class.new { include Adornment::API::ErrorHandlers })
         expect(registry_problems { app_for(error_handlers: [Empty]) { { v: 1 } } })
           .to include("Empty is listed in error_handlers: but declares no ExceptionHandler")
+        expect { Module.new { include Adornment::API::ErrorHandlers } }
+          .to raise_error(ArgumentError, /\Ainclude Adornment::API::ErrorHandlers in a class, not in #<Module/)
         expect { R::App[error_handlers: [String]] }.to raise_error(ArgumentError, /error_handlers: must be an Array of classes that include Adornment::API::ErrorHandlers/)
       end
     end

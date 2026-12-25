@@ -126,6 +126,31 @@ module RegistrySpec
       end
     end
 
+    it "reports an app that mounts nothing, or nothing that lint could read" do
+      stub_const("EmptyApp", Class.new(R::App))
+      expect(registry_problems { EmptyApp.new }).to eq(["EmptyApp mounts no endpoints"])
+      expect(registry_problems { build(String, lint: true) }).to eq(["String is not an endpoint class (include Adornment::API::Endpoint)"])
+    end
+
+    it "reports what Raises cannot name, and an error class that does not compile" do
+      stub_const("DoubleError", Class.new(R::HTTPError[status: 409]))
+      %i[a b].each do |name|
+        DoubleError.Field(String, key: "same")
+        DoubleError.attr_reader(name)
+      end
+      problems = registry_problems do
+        build(endpoint do
+          Get "/x"
+          Output nil, status: 204
+          Raises [R::HTTPError, "gone", DoubleError]
+          define_method(:x) { nil }
+        end)
+      end
+      must = "must be an Adornment::API::HTTPError subclass with a status, or an exception class mapped with `from` or `ExceptionHandler`"
+      expect(problems).to contain_exactly("TestEndpoint#x: Raises Adornment::API::HTTPError #{must}", "TestEndpoint#x: Raises \"gone\" #{must}",
+                                          'DoubleError: DoubleError: fields a, b are all written "same"')
+    end
+
     it "reserves the OpenAPI and docs paths (unless they are turned off)" do
       out = self.out
       klass = endpoint do
@@ -163,6 +188,21 @@ module RegistrySpec
       expect(app.operations).to be_frozen.and all(be_frozen)
       expect(app.openapi).to be_frozen
       expect(R::Schema.adapters).to be_frozen
+    end
+
+    it "says what it built: the app's operations, each with its route, action and responses" do
+      out = self.out
+      stub_const("ItemsApp", app_class(endpoint("ItemsEndpoint") do
+        Get "/items/{id}"
+        Output out
+        Output nil, status: 204
+        Params id: Path[Integer]
+        define_method(:show) { |id:| nil }
+      end))
+      app = ItemsApp.new
+      operation = app.operations.first
+      expect([app.inspect, operation.inspect]).to eq(["#<ItemsApp operations=1>", "#<Adornment::API::Handler GET /items/{id} => ItemsEndpoint#show>"])
+      expect([operation.verb, operation.path, operation.outputs.keys]).to eq(["GET", "/items/{id}", [200, 204]])
     end
 
     # `declared_endpoints` is computed from adornment-core's weak discovery.

@@ -93,6 +93,12 @@ module CasterSpec
       end
     end
 
+    it "puts the path it is given before the one of each issue" do
+      issues = []
+      expect(CASTERS.fetch("List[Integer]").call(%w[1 x], [:ids], issues)).to equal(R::Caster::FAIL)
+      expect(issues.map(&:path)).to eq([[:ids, 1]])
+    end
+
     it "leaves pattern:, nested lists, nil and invalid values to the adapter" do
       expect(CASTERS.fetch("String pattern:").try("abc")).to equal(UNDECIDED)
       expect(CASTERS.fetch("Optional[String]").try(nil)).to equal(UNDECIDED)

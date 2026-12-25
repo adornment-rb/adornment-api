@@ -48,10 +48,6 @@ module Adornment
         # @return [RequestAdapter] this adapter with its member names in `casing`
         def with_casing(casing) = casing == @casing ? self : RequestAdapter.new(Document.new(schema: @model, lenient: @lenient), casing)
 
-        def direction = :input
-        def default_name = @model.name&.gsub("::", ".")
-        def identity = [@model, @lenient, @casing]
-
         # @param input [Hash] the parsed document
         # @return [Schema::Result] the resource instance
         def validate(input)
@@ -92,17 +88,18 @@ module Adornment
         # @param casing [Symbol, nil]
         # @return [Array] the same place in the document
         def self.path(model, place, path, casing = nil)
-          return place.attributes if path.empty?
+          return place.members if path.empty? # the resource itself
 
           definition = JSONAPI.definition(model, casing)
           name, *rest = path
           relationship = definition.relationships.find { |each| each.key == name.to_s }
           if relationship
             related = place.related[relationship.key]
-            related = related[rest.shift] if related.is_a?(Array) && rest.first.is_a?(Integer)
+            link = [:data, rest.shift] if related.is_a?(Array) && rest.first.is_a?(Integer)
+            related = related[link.last] if link
             return path(relationship.target, related, rest, casing) if related.is_a?(Place)
 
-            return [*place.members, :relationships, name, *rest]
+            return [*place.members, :relationships, name, *link, *rest]
           end
           return place.id if definition.keys.fetch(definition.id).to_sym == name && rest.empty?
 

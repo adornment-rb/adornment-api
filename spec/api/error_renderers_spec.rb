@@ -139,7 +139,9 @@ module ErrorRenderersSpec
             Post "/form"
             Output out
             Params name: Form[String, max_length: 3], count: Form[Integer, default: 1], file: Upload[default: nil]
-            define_method(:form) { |name:, count:, file:| { v: 1 } }
+            define_method(:form) do |name:, count:, file:|
+              file ? raise(R::RequestValidationError.new(details: [R::ErrorDetail.new(type: "virus", loc: %w[body file], msg: "Infected", input: file)])) : { v: 1 }
+            end
           end, error_renderer: :json_api)
         end
 
@@ -169,6 +171,8 @@ module ErrorRenderersSpec
           response = request(app, :post, "/form", env: multipart([["name", ["secret.txt", "content"]], ["count", ["b.txt", "7"]]]))
           expect([response.status, metas(response).map { |meta| meta["input"] }]).to eq([422, ["<file>", "<file>"]])
           expect(response.body).not_to match(/tempfile|Content-Disposition|secret\.txt/i)
+          refused = request(app, :post, "/form", env: multipart([%w[name ann], ["file", ["secret.txt", "content"]]])) # by the action: an UploadFile
+          expect(metas(refused)).to eq([{ "type" => "virus", "input" => "<file>" }])
         end
 
         it "documents what it answers" do

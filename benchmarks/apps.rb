@@ -1,14 +1,8 @@
 # frozen_string_literal: true
 
-# The request benchmark app, written against `NS` (Adornment::API): endpoints, dependencies,
-# schemes and schemas (models are adornment-model classes; ItemIn ignores unknown keys, as the
-# Roda app does). Loaded by
-# benchmarks/requests.rb after BenchSupport.load!. `limit:`'s `le: 100` is enforced by its Field
-# (adornment-model), as the Roda app enforces it inline.
-
+# The request benchmark app: endpoints, dependencies, security schemes and models. roda_app.rb is the
+# same app without adornment, so whatever this one checks or answers, that one does too.
 module BenchApps
-  Sec = NS::Security
-
   class PingOut
     include Adornment::Model[extra: :forbid]
 
@@ -97,12 +91,12 @@ module BenchApps
     attr_reader :scopes
   end
 
-  OAUTH2 = Sec::OAuth2PasswordBearer.new(token_url: "/token")
-  KEY = Sec::APIKeyHeader.new(name: "X-Key")
+  OAUTH2 = Adornment::API::Security::OAuth2PasswordBearer.new(token_url: "/token")
+  KEY = Adornment::API::Security::APIKeyHeader.new(name: "X-Key")
   ITEMS = Array.new(10) { |i| { id: i + 1, name: "item#{i + 1}", price: (i + 1) * 1.5, tags: %w[a b] }.freeze }.freeze
   TOKENS = { "good" => "ann" }.freeze
 
-  class NotFound < NS::HTTPError[status: 404]; end
+  class NotFound < Adornment::API::HTTPError[status: 404]; end
 
   class Repo
     def find(id) = ITEMS.find { |item| item[:id] == id } || raise(NotFound)
@@ -110,7 +104,7 @@ module BenchApps
   end
 
   class CurrentUser
-    include NS::Deps[]
+    include Adornment::API::Deps[]
 
     attr_reader :name
 
@@ -122,7 +116,7 @@ module BenchApps
   end
 
   class ScopedUser
-    include NS::Deps[]
+    include Adornment::API::Deps[]
 
     attr_reader :name, :scopes
 
@@ -134,14 +128,14 @@ module BenchApps
   end
 
   class Audit
-    include NS::Deps[]
+    include Adornment::API::Deps[]
 
     Params key: Security[KEY]
     def initialize(key:) = (@key = key)
   end
 
   class ItemsEndpoint
-    include NS::Endpoint
+    include Adornment::API::Endpoint
 
     Get "/ping"
     Output PingOut
@@ -169,7 +163,6 @@ module BenchApps
     Post "/items"
     Output ItemOut, status: 201
     Params item: Body[ItemIn]
-    # item is an ItemIn
     def create(item:) = { id: 11, name: item.name, price: item.price, tags: item.tags }
 
     Get "/me"
@@ -185,7 +178,7 @@ module BenchApps
   end
 
   class OfficesEndpoint
-    include NS::Endpoint
+    include Adornment::API::Endpoint
 
     Get "/service-name/offices/{office_id}/services/{service_id}"
     Output ServiceOut
@@ -196,18 +189,18 @@ module BenchApps
   # 50 more resources, one endpoint class each, so routing works on a realistic table.
   FILLERS = Array.new(50) do |i|
     Class.new do
-      include NS::Endpoint
+      include Adornment::API::Endpoint
 
       BenchApps.const_set(:"Filler#{i}Endpoint", self)
 
       Get "/filler#{i}/{id}"
       Output PingOut
-      Params id: NS::Parameters::Path[Integer] # a block body: constants resolve lexically
+      Params id: Adornment::API::Parameters::Path[Integer] # a block body: constants resolve lexically
       def show(id:) = { ok: id.positive? }
     end
   end
 
-  APP = Class.new(NS::App[docs_url: nil, strict: false]) do
+  APP = Class.new(Adornment::API::App[docs_url: nil, strict: false]) do
     mount ItemsEndpoint, OfficesEndpoint, *FILLERS
   end.new
 end

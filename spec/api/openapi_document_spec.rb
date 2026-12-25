@@ -784,6 +784,15 @@ module OpenapiDocumentSpec
           "TestEndpoint#index: Output selection: true reads the query parameters include and fields[TYPE]; the Query parameter " \
             "#{name.inspect} would be read from the same text: rename it (alias:), or read the selection yourself without selection: true"
         end)
+        both = registry_problems do
+          build(endpoint do
+            Get "/stories"
+            Output R::JSONAPI[Story], selection: true
+            Params include: Query[String, default: ""], fields: Query[String, default: ""]
+            define_method(:index) { |include:, fields:| { id: "1" } }
+          end)
+        end
+        expect(both).to contain_exactly(/the Query parameters "include", "fields" would be read from the same text: rename them \(alias:\)/)
         renamed = endpoint do
           Get "/stories"
           Output R::JSONAPI[Story], selection: true

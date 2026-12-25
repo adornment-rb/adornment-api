@@ -1,25 +1,21 @@
 # frozen_string_literal: true
 
-# Boot worker: one app (BOOT_APP) per process, IMPL=new. Prints one JSON line.
-# Driven by benchmarks/before_after.rb.
+# Worker: boots one app and measures the time to require adornment-api, to define the app's classes
+# and to build it (App.new), and the memory it keeps. Run by before_after.rb.
 #
-# - shop:          examples/shop
-# - endpoints-200: 200 endpoint classes in one file, each with a Path, a Query and a Header parameter
-#
-# require: requiring the implementation; define: loading the app's classes; build: App.new
-# (parameter reading, compilation, OpenAPI document); retained: live heap slots and
-# ObjectSpace.memsize_of_all bytes added by define + build (after full GCs); rss: after boot.
-#
-#   IMPL=new BOOT_APP=shop ruby benchmarks/boot.rb
-require_relative "support"
-required = BenchSupport.load!
-require "objspace"
-require "fileutils"
+#   BOOT_APP=shop ruby benchmarks/boot.rb            # examples/shop
+#   BOOT_APP=endpoints-200 ruby benchmarks/boot.rb   # 200 endpoint classes with three parameters each
+require_relative "worker"
+require_ms = Worker.time { Worker.require_api }
+
 require "digest"
+require "objspace"
+require "tempfile"
 
 ENDPOINTS = 200
 
-def endpoints_source
+# The source of the 200 endpoints, in a file: an app loads its classes from files.
+def endpoints_file
   classes = Array.new(ENDPOINTS) do |i|
     <<~RUBY
       class BootBench#{i}Out
@@ -30,7 +26,7 @@ def endpoints_source
       end
 
       class BootBench#{i}Endpoint
-        include NS::Endpoint
+        include Adornment::API::Endpoint
 
         Get "/bench#{i}/{id}"
         Output BootBench#{i}Out
@@ -39,44 +35,41 @@ def endpoints_source
       end
     RUBY
   end
-  "# frozen_string_literal: true\n\n#{classes.join("\n")}"
+  file = Tempfile.new(%w[endpoints .rb])
+  file.write("# frozen_string_literal: true\n\n#{classes.join("\n")}")
+  file.close
+  file
 end
 
-clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
-label = ENV.fetch("BOOT_APP")
-raise ArgumentError, "BOOT_APP must be shop or endpoints-200" unless %w[shop endpoints-200].include?(label)
-
-source = nil
-if label == "endpoints-200"
-  dir = File.join(BenchSupport::API, "tmp", "bench") # generated files stay inside the package
-  FileUtils.mkdir_p(dir)
-  source = File.join(dir, "endpoints_#{Process.pid}.rb")
-  at_exit { FileUtils.rm_f(source) }
-  File.write(source, endpoints_source)
+# What is alive: objects, and the bytes they take.
+def retained
+  3.times { GC.start(full_mark: true, immediate_sweep: true) }
+  [GC.stat(:heap_live_slots), ObjectSpace.memsize_of_all]
 end
 
-3.times { GC.start(full_mark: true, immediate_sweep: true) }
-live = GC.stat(:heap_live_slots)
-bytes = ObjectSpace.memsize_of_all
-t1 = clock.call
-if label == "shop"
-  load BenchSupport.impl.fetch(:shop)
-  t2 = clock.call
-  app = Shop.app
-else
-  load source
-  t2 = clock.call
-  classes = Array.new(ENDPOINTS) { |i| Object.const_get(:"BootBench#{i}Endpoint") }
-  app = Class.new(NS::App) { mount(*classes) }.new
+case label = ENV.fetch("BOOT_APP")
+when "shop"
+  define = -> { load File.join(Worker::ROOT, "examples/shop/app.rb") }
+  build = -> { Shop.app }
+when "endpoints-200"
+  source = endpoints_file
+  define = -> { load source.path }
+  build = lambda do
+    endpoints = Array.new(ENDPOINTS) { |i| Object.const_get(:"BootBench#{i}Endpoint") }
+    Class.new(Adornment::API::App) { mount(*endpoints) }.new
+  end
+else raise ArgumentError, "BOOT_APP must be shop or endpoints-200, got #{label}"
 end
-t3 = clock.call
-3.times { GC.start(full_mark: true, immediate_sweep: true) }
-raise "#{label}: no OpenAPI document" unless app.openapi
 
-result = BenchSupport.runtime.merge(
-  app: label, routes: app.operations.size, require_ms: required * 1000, define_ms: (t2 - t1) * 1000,
-  build_ms: (t3 - t2) * 1000, objects: GC.stat(:heap_live_slots) - live, bytes: ObjectSpace.memsize_of_all - bytes,
-  rss_mb: Integer(`ps -o rss= -p #{Process.pid}`.strip) / 1024.0,
-  openapi: Digest::SHA256.hexdigest(JSON.generate(app.openapi))[0, 16]
+objects, bytes = retained
+app = nil
+define_ms = Worker.time(&define)
+build_ms = Worker.time { app = build.call }
+objects_after, bytes_after = retained
+
+puts JSON.generate(
+  **Worker.versions, require_ms: require_ms, define_ms: define_ms, build_ms: build_ms,
+                     objects: objects_after - objects, bytes: bytes_after - bytes,
+                     rss_mb: Integer(`ps -o rss= -p #{Process.pid}`.strip) / 1024.0,
+                     openapi: Digest::SHA256.hexdigest(JSON.generate(app.openapi))[0, 16]
 )
-puts JSON.generate(result)

@@ -100,13 +100,13 @@ module AllocationSpec
     # - dep_chain: a dependency of a dependency, both reached once;
     # - body, body_422: a JSON body model validated by the model itself (no Schema::Result or
     #   Issue); a 422's details read each error's input only when asked (the default renderer
-    #   never does) and name fields with interned Strings. Query parsing is Rack's: Rack 2's
-    #   parser allocates more.
+    #   never does), name fields with interned Strings, and are not validated again when their
+    #   error is built. Query parsing is Rack's: Rack 2's parser allocates more.
     BASELINE = {
       ["4.0", 3] => { ping: 7, router_404: 7, router_405: 12, declared_404: 12, path_dep: 17, query: 68, dep_chain: 12, body: 24,
-                      body_422: 46 },
+                      body_422: 43 },
       ["4.0", 2] => { ping: 7, router_404: 7, router_405: 12, declared_404: 12, path_dep: 17, query: 81, dep_chain: 12, body: 24,
-                      body_422: 46 }
+                      body_422: 43 }
     }.freeze
     VALID = '{"name":"lamp","dims":{"w":2}}'
     INVALID = '{"name":1,"dims":{"w":"x"},"extra":[1,2,3]}'

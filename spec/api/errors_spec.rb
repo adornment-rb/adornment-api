@@ -46,6 +46,13 @@ RSpec.describe "Raises and HTTPError" do
     expect(body_of(detailed)["message"]).to eq("gone for good")
   end
 
+  it "gives a class without a name the code of its base, in the document too" do
+    unnamed = Class.new(R::HTTPError[status: 418])
+    app = app_for(raises: [unnamed], error_renderer: :json_api) { raise unnamed }
+    expect(body_of(request(app, :get, "/x")).dig("errors", 0, "code")).to eq("http")
+    expect(app.openapi.dig("components", "schemas", "Error_http", "title")).to eq("http")
+  end
+
   it "answers a subclass of a declared error with its own status and code" do
     response = request(app_for { raise GoneError }, :get, "/x")
     expect([response.status, body_of(response)]).to eq([410, { "code" => "gone", "message" => "Gone" }])
@@ -163,6 +170,13 @@ RSpec.describe "Raises and HTTPError" do
     expect(trace).to all(start_with("  "))
   end
 
+  it "has details that are values" do
+    detail = -> (**changes) { R::ErrorDetail.new(type: "too_big", loc: %w[query page], msg: "too big", input: 11, **changes) }
+    expect(detail.call.to_h).to eq(type: "too_big", loc: %w[query page], msg: "too big", input: 11, ctx: nil)
+    expect([detail.call, detail.call, detail.call(input: 12)].uniq.size).to eq(2)
+    expect(detail.call.inspect).to eq('#<Adornment::API::ErrorDetail type="too_big", loc=["query", "page"], msg="too big", input=11>')
+  end
+
   describe "text that is not UTF-8" do
     texts = { "caf\u00E9 as bytes" => "caf\u00E9".b, "bytes that are no text" => "caf\xE9".b, "a broken UTF-8 String" => "caf\xE9",
               "Latin-1" => "caf\u00E9".encode("ISO-8859-1"), "UTF-16" => "caf\u00E9".encode("UTF-16LE") }
@@ -177,6 +191,15 @@ RSpec.describe "Raises and HTTPError" do
           expect([name, response.status, body["message"] || body.dig("errors", 0, "detail"), errors.string]).to eq([name, 404, shown.call(name), ""])
         end
       end
+    end
+
+    it "is written in the fields of an error too, as is a number JSON does not have" do
+      stub_const("OddError", Class.new(R::HTTPError[status: 409]) do
+        Field(Adornment::Model::Any)
+        attr_reader :seen
+      end)
+      app = app_for(raises: [OddError]) { raise OddError.new(seen: { "caf\xE9" => [Float::INFINITY, 1.5, nil] }) }
+      expect(body_of(request(app, :get, "/x"))["seen"]).to eq("caf\uFFFD" => ["Infinity", 1.5, nil])
     end
 
     it "is logged of an exception nothing maps, which is answered with a 500" do

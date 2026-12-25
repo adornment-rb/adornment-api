@@ -34,6 +34,8 @@ module SecurityOauth2PasswordFormSpec
       it "reads the token request; grant_type is optional, and must be password when sent" do
         ok = request(app, :post, "/token", env: form("username=ann&password=pw&scope=me%20items&client_id=c&client_secret=s"))
         expect(body_of(ok)).to eq("user" => "ann", "scopes" => %w[me items], "grant" => nil, "client" => %w[c s])
+        shown = S::OAuth2PasswordRequestForm.new(grant_type: nil, username: "ann", password: "pw", scope: "me", client_id: "c", client_secret: "s").inspect
+        expect(shown).to eq('#<Adornment::API::Security::OAuth2PasswordRequestForm username="ann" scopes=["me"]>') # no password, no secret
         wrong = body_of(request(app, :post, "/token", env: form("grant_type=code&username=ann&password=pw")))["detail"]
         expect(wrong).to eq([{ "type" => "string_pattern_mismatch", "loc" => %w[body grant_type], "msg" => "String should match pattern '\\Apassword\\z'",
                                "ctx" => { "pattern" => "\\Apassword\\z" } }])

@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   specs:
-    name: Ruby ${{ matrix.ruby }} / Rack ${{ matrix.rack }}${{ matrix.yjit && ' / YJIT' || '' }}
+    name: Ruby ${{ matrix.ruby }} / Rack ${{ matrix.rack }}${{ matrix.yjit && ' / YJIT' || '' }}${{ matrix.coverage && ' / coverage' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -28,7 +28,9 @@ jobs:
           - { ruby: "4.0", rack: "3", yjit: true }
           - { ruby: "3.3", rack: "2", yjit: false }
           - { ruby: "4.0", rack: "2", yjit: false }
+          - { ruby: "4.0", rack: "3", yjit: false, coverage: true } # the job above, failing below 100 % too
     env:
+      COVERAGE: ${{ matrix.coverage && '1' || '' }}
       RUBYOPT: ${{ matrix.yjit && '--yjit' || '' }}
       BUNDLE_GEMFILE: ${{ matrix.rack == '2' && 'gemfiles/rack2.gemfile' || 'Gemfile' }}
     steps:

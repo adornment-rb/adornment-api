@@ -238,7 +238,6 @@ module Adornment
       def self.selection: (untyped request) -> Selection?
       def self.reachable_members: (Class model, ?Symbol? casing) -> Hash[String, Array[String]]
       def self.resource: (untyped klass) -> Declaration?
-      def self.errors: (Array[Hash[untyped, untyped]] errors, ?meta: Hash[untyped, untyped]?) -> Hash[Symbol, untyped]
     end
 
     # One structured validation error.

@@ -11,8 +11,8 @@ module Adornment
         def call(value, path, issues)
           return UploadFile.from(value) if value.is_a?(Hash) && value[:tempfile]
 
-          issues&.push(Schema::Issue.new(type: "value_error", path: path, input: value.is_a?(String) ? value : nil,
-                                         message: "Value error, Expected UploadFile, received: #{value.class}"))
+          issues << Schema::Issue.new(type: "value_error", path: path, input: value,
+                                      message: "Value error, Expected UploadFile, received: #{value.class}")
           FAIL
         end
 
@@ -25,14 +25,9 @@ module Adornment
         def try(_value) = UNDECIDED
 
         def call(value, path, issues)
-          unless value.is_a?(Array)
-            issues&.push(Schema::Issue.new(type: "list_type", path: path, message: "Input should be a valid list", input: value))
-            return FAIL
-          end
-
           failed = false
           out = value.each_with_index.map do |element, index|
-            cast = item.call(element, issues && [*path, index], issues)
+            cast = item.call(element, [*path, index], issues)
             failed = true if cast.equal?(FAIL)
             cast
           end
@@ -57,7 +52,7 @@ module Adornment
       text = -> (value) { value.nil? ? "" : value }
       many = lambda do |data, field|
         one = data.fetch(field.lookup, MISSING)
-        bracketed = field.list_lookup ? data.fetch(field.list_lookup, MISSING) : MISSING # `ids[]=` (Rack's convention)
+        bracketed = data.fetch(field.list_lookup, MISSING) # `ids[]=` (Rack's convention)
         next MISSING if one.equal?(MISSING) && bracketed.equal?(MISSING)
 
         values = []

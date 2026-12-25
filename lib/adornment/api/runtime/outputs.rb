@@ -204,8 +204,6 @@ module Adornment
       class Empty
         INSTANCE = new.freeze
 
-        def adapter = nil
-
         # @return [Array] an empty body
         def write(value, what, _headers, _selection = nil)
           return EMPTY_BODY if value.nil?
@@ -225,8 +223,6 @@ module Adornment
           freeze
         end
 
-        def adapter = nil
-
         # What has `each` and is no body: its items are not the Strings a server writes.
         NO_BODY = [Hash, Range, Struct, Set].freeze
 
@@ -244,8 +240,6 @@ module Adornment
       # `Output Redirect, status: 301`: the action returns the target URL, sent as `Location`.
       class RedirectBody
         INSTANCE = new.freeze
-
-        def adapter = nil
 
         # @return [Array] an empty body
         def write(value, what, headers, _selection = nil)
@@ -338,9 +332,6 @@ module Adornment
           @bodies = bodies
           super(bodies.first.adapter, collection: false, selection: false)
         end
-
-        # @return [Array<ModelAdapter>]
-        def adapters = @bodies.map(&:adapter)
 
         # @return [Hash]
         def document(value, what, selection)

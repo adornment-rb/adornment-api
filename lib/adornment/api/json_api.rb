@@ -284,17 +284,6 @@ module Adornment
           Selection.new(include: include_tree(model, include, casing), fields: fieldsets(model, fields, casing))
         end
 
-        # An error document: `{ errors: [...] }`, never with `data`.
-        # @param errors [Array<Hash>] error objects (`status`, `code`, `title`, `detail`, `source`, `meta`, ...)
-        # @return [Hash]
-        def errors(errors, meta: nil)
-          raise ArgumentError, "errors: must be a non-empty Array of Hashes" unless errors.is_a?(Array) && !errors.empty? && errors.all?(Hash)
-
-          out = { errors: errors }
-          out[:meta] = Writer.meta(meta, "meta") if meta
-          out
-        end
-
         # @return [NotAcceptable, UnsupportedMediaType, nil] the error to answer with, or nil when
         #   the request is acceptable
         def negotiate(env)
@@ -312,12 +301,10 @@ module Adornment
 
         # Reads `include` and `fields[TYPE]` from the query string (repeated values are joined, as
         # one comma-separated list).
+        # @param query [Hash] the parsed query string
         # @return [Array(Object, Hash)] include, fields (nil when absent)
-        # @raise [InvalidSelection] when the query string cannot be parsed
-        def query_selection(env)
-          query = Runtime::Sources.query(env)
-          raise InvalidSelection, query.issue.message if query.is_a?(Runtime::Sources::Failure)
-
+        # @raise [InvalidSelection] for a resource type that is not UTF-8 text
+        def query_selection(query)
           include = query["include"]
           include = include.join(",") if include.is_a?(Array)
           fields = nil

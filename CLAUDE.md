@@ -21,6 +21,7 @@ Read [docs/architecture.md](docs/architecture.md) before changing the compiler o
 ```sh
 bundle exec rspec spec/api/routing_spec.rb       # one file while you work
 bundle exec rspec                                # everything, the shop example included
+COVERAGE=1 bundle exec rspec                     # fails unless every line and branch of lib/ ran, as in CI
 UPDATE_SNAPSHOTS=1 bundle exec rspec             # rewrite the OpenAPI snapshots, then read their diff
 BUNDLE_WITH=tooling bundle exec rubocop          # fix by hand, never -a
 BUNDLE_WITH=tooling bundle exec rbs -I sig -I rbs_stubs validate

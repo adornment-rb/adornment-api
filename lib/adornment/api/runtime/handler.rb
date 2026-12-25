@@ -278,7 +278,7 @@ module Adornment
           if @takes_arguments
             kwargs = {}
             details = @plan.call(ctx, values, kwargs)
-            return respond(env, RequestValidationError.new(details: details)) unless details.empty?
+            return respond(env, RequestValidationError.of(details)) unless details.empty?
 
             value = @invoker ? @invoker.call(@endpoint.new, kwargs) : @endpoint.new.public_send(@method_name, **kwargs)
           else
@@ -299,9 +299,9 @@ module Adornment
         # @return [JSONAPI::Selection, nil, HTTPError] a 400 when they do not fit
         def select(env)
           query = Sources.query(env)
-          return RequestValidationError.new(details: [Runtime.detail(query.issue, QUERY_LOC)]) if query.instance_of?(Sources::Failure)
+          return RequestValidationError.of([Runtime.detail(query.issue, QUERY_LOC)]) if query.instance_of?(Sources::Failure)
 
-          include, fields = JSONAPI.query_selection(env)
+          include, fields = JSONAPI.query_selection(query)
           return nil if include.nil? && fields.nil?
 
           env[JSONAPI::SELECTION_KEY] = JSONAPI.select(@selector.model, include: include, fields: fields, casing: @selector.casing)

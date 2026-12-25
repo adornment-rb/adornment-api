@@ -1882,7 +1882,7 @@ it can be mounted under a prefix (`SCRIPT_NAME` is honored by `/openapi.json` an
 | `AnyOf`, `Redirect`, `JSONAPI[...]`, `UploadFile`, `Response` | output markers, the upload value, the temporal response |
 | `Boolean`, `Optional`, `List`, `Any` (adornment-model's), `ModelAdapter` | types and the model adapter |
 | `Casing` (`STYLES`, `.convert`, `.words`) | key casing (`App[casing:]`, `Output ..., casing:`, `Body[..., casing:]`) |
-| `JSONAPI` (`[]`, `Resource[type:, id:, id_attribute:]`, `Document`, `MEDIA_TYPE`, `Response`, `.selection`, `.errors`) | JSON:API documents (`Output JSONAPI[Resource]`, `Body[JSONAPI[Resource]]`) |
+| `JSONAPI` (`[]`, `Resource[type:, id:, id_attribute:]`, `Document`, `MEDIA_TYPE`, `Response`, `.selection`) | JSON:API documents (`Output JSONAPI[Resource]`, `Body[JSONAPI[Resource]]`) |
 | `Schema.register`, `Schema.build`, `Schema::Issue`, `Schema::Result` | the adapter protocol |
 | `HTTPError` (`[status:, headers:, code:, title:, description:]`, `from`; `#at`, `#with_detail`, `#with_headers`), `ErrorHandlers`, `ExceptionHandler` | declared errors and exception mappings |
 | `BadRequest`, `NotFound`, `MethodNotAllowed`, `NotAcceptable`, `UnsupportedMediaType`, `InternalError` | the built-in errors (never declared) |
@@ -1902,11 +1902,13 @@ it can be mounted under a prefix (`SCRIPT_NAME` is honored by `/openapi.json` an
 `benchmarks/compare.rb` serves the same requests from adornment-api and from the same app
 written by hand in Roda, which checks its inputs inline but skips response validation and
 dependency resolution ([what it compares](docs/benchmarks.md#against-a-hand-written-roda-app)).
-On Ruby 4.0.5 (Apple M5, Rack 3.2.7), adornment-api is faster on `GET /ping` (by 35%, 38% with
-YJIT) and on the route with two path parameters (7%, 9% with YJIT); Roda answers 21% to 135% more
-requests per second on the other seven cases (17% to 81% with YJIT). The widest gaps are
-`GET /search`, whose five-item output adornment-api validates and Roda does not, and the 422 for
-an invalid body. adornment-api allocates 11 to 123 objects per request, Roda 17 to 87.
+On Ruby 4.0.5 (Apple M5, Rack 3.2.9), adornment-api answers about twice as many `GET /ping` requests
+per second, 8% more on the route with two path parameters (31% with YJIT) and 4% more on `GET /items/{id}`
+(9% with YJIT). Without YJIT Roda answers 6% to 84% more on the other six cases. With YJIT the two are even
+on `POST /items`, adornment-api is 4% ahead on `GET /me`, and Roda answers 20% to 48% more on the other
+four. The widest gaps are the 422 for an invalid body, and `GET /search`, whose five-item
+output adornment-api validates and Roda does not. adornment-api allocates 9 to 89 objects per request,
+Roda 17 to 82.
 
 ### Deployment: enable YJIT after the app is built
 
@@ -1961,13 +1963,14 @@ no WebSockets.
 bundle install
 bundle exec rspec                                        # Rack 3; UPDATE_SNAPSHOTS=1 rewrites the OpenAPI snapshots
 RUBYOPT=--yjit bundle exec rspec
+COVERAGE=1 bundle exec rspec                             # fails unless every line and branch of lib/ ran
 BUNDLE_GEMFILE=gemfiles/rack2.gemfile BUNDLE_PATH=vendor bundle install
 BUNDLE_GEMFILE=gemfiles/rack2.gemfile BUNDLE_PATH=vendor bundle exec rspec
 BUNDLE_WITH=tooling bundle install
 BUNDLE_WITH=tooling bundle exec rubocop
 BUNDLE_WITH=tooling bundle exec rbs -I sig -I rbs_stubs validate
 ruby benchmarks/compare.rb                               # requests against a hand-written Roda app
-BEFORE=/scratch/before ruby benchmarks/before_after.rb   # two checkouts: boot, memory, requests (--yjit too)
+BEFORE=/scratch/adornment-api ruby benchmarks/before_after.rb # two checkouts: boot, memory, requests
 ```
 
 The Gemfiles use the released adornment-core and adornment-model. More in

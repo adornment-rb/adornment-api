@@ -331,7 +331,19 @@ module Adornment
       Field(List[Any])
       attr_reader :details
 
+      # @api private
+      # @param details [Array<ErrorDetail>] what the app itself found: `new` would validate them
+      # @return [RequestValidationError]
+      def self.of(details) = allocate.__send__(:of, details)
+
       def detail = @__api_detail || details.map { |d| "#{d.loc.join('.')}: #{d.msg}" }.join("; ")
+
+      private
+
+      def of(details)
+        @details = details.freeze
+        self
+      end
     end
 
     # A request the action cannot read (a JSON:API `include` or `fields` that does not fit).

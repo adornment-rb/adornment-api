@@ -51,8 +51,6 @@ module Adornment
         def seal(marker, fields)
           fields.each do |field|
             ivar = :"@#{field}"
-            next unless marker.instance_variable_defined?(ivar)
-
             value = marker.instance_variable_get(ivar)
             if value.equal?(ABSENT)
               marker.remove_instance_variable(ivar)

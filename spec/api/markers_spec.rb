@@ -55,6 +55,12 @@ module MarkersSpec
       expect(query.to_s).to eq(query.inspect)
       expect(Request.new.inspect).to eq("Request[]")
       expect(Upload[].inspect).to eq("Upload[Adornment::API::UploadFile]")
+      expect(Dep[String, cache: false].inspect).to eq("Dep[String, cache: false]")
+      expect(Body[Integer, embed: true].inspect).to eq("Body[Integer, embed: true]")
+      anonymous = Class.new(Upload)
+      expect(anonymous.new.inspect).to eq("#{anonymous.inspect}[Adornment::API::UploadFile]")
+      absent = Adornment::API::Marker::ABSENT # what an omitted option holds while a marker is built
+      expect([absent.inspect, absent.to_s]).to all(eq("Adornment::API::Marker::ABSENT"))
     end
 
     it "compare and hash by class and supplied fields" do
@@ -66,7 +72,7 @@ module MarkersSpec
       expect({ a => 1 }[b]).to eq(1)
       expect(a).not_to eq(Header[List[String], default: %w[a], alias: "q"]) # another class
       expect(Request.new).to eq(Request.new)
-      expect(Request.new.hash).to eq(Request.new.hash)
+      expect({ Request.new => 1 }[Request.new]).to eq(1)
       expect(Query[Optional[Integer]].hash).not_to eq(Query[Optional[Integer], default: nil].hash)
       expect(Query[Integer, default: 1].hash).not_to eq(Query[Integer, default: 2].hash)
       expect(Query[Integer, ge: 1]).not_to eq(Query[Integer, ge: 2])

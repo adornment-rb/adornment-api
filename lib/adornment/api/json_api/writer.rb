@@ -144,18 +144,11 @@ module Adornment
           return true if written == other
           return false unless written.except(:relationships) == other.except(:relationships)
 
-          mine = written[:relationships] || {}
-          theirs = other[:relationships] || {}
-          added = {}
-          theirs.each do |name, object|
-            if mine.key?(name)
-              next if mine[name] == object
-              next if mine[name].key?(:data) && !object.key?(:data) && mine[name].except(:data) == object
-              return false unless !mine[name].key?(:data) && object.key?(:data) && object.except(:data) == mine[name]
-            end
-            added[name] = object # linkage the written object lacks (not loaded there)
-          end
-          written[:relationships] = mine.merge(added) unless added.empty?
+          mine = written.fetch(:relationships, NONE)
+          theirs = other.fetch(:relationships, NONE)
+          return false if theirs.any? { |name, object| mine.key?(name) && mine[name] != object }
+
+          written[:relationships] = mine.merge(theirs) # adds the linkage it lacks (not loaded there)
           true
         end
 

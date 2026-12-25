@@ -166,7 +166,7 @@ module Adornment
     # validated by an {Adornment::Model::TypeAdapter}, so that parameters and model fields share
     # one implementation of each type: the same coercions, constraints, codes and messages. A value
     # parameter is itself a Field ({Parameter}), compiled as it is. `call(value, path,
-    # issues)` returns the value or {FAIL}; with `issues` (an Array) it appends {Schema::Issue}s.
+    # issues)` returns the value, or {FAIL} after appending {Schema::Issue}s to `issues`.
     # @api private
     class Caster
       FAIL = Object.new
@@ -208,7 +208,7 @@ module Adornment
         cast = @adapter.validate(value)
         return cast unless cast.instance_of?(Model::Failure)
 
-        issues&.concat(cast.errors.map { |error| ModelAdapter.issue(error, path || ModelAdapter::NO_PATH) })
+        issues.concat(cast.errors.map { |error| ModelAdapter.issue(error, path) })
         FAIL
       end
 

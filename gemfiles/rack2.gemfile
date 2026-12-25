@@ -9,11 +9,12 @@ gemspec path: ".."
 
 gem "rack", "~> 2.2"
 
+gem "benchmark-ips", "~> 2.14" # spec/api/benchmarks_spec.rb
 gem "dry-schema", "~> 1.13"
 gem "dry-validation", "~> 1.10"
 gem "json_schemer", "~> 2.4"
 gem "rack-test", "~> 2.2" # the shop example's own suite
 gem "rack-unreloader", "~> 2.1" # the shop example
 gem "rake", "~> 13.0"
-gem "roda", "~> 3.100" # spec/api/roda_benchmark_spec.rb
+gem "roda", "~> 3.100" # the benchmark specs
 gem "rspec", "~> 3.13"

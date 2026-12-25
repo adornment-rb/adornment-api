@@ -136,13 +136,11 @@ module Adornment
             env[QUERY_KEY] ||= flat(env[::Rack::QUERY_STRING].to_s, "query_invalid", "Malformed query string")
           end
 
-          # The query string as Rack nests it (`q[name][like]=a`), for the object fields of a model.
+          # The query string as Rack nests it (`q[name][like]=a`), for the object fields of a model
+          # whose other fields {query} has read (it refuses a NUL byte).
           # @return [Hash{String => Object}, Failure]
           def nested_query(env)
-            text = env[::Rack::QUERY_STRING].to_s
-            return failure("query_invalid", "Malformed query string: it holds a NUL byte") if Scan.nul?(text)
-
-            ::Rack::Utils.default_query_parser.parse_nested_query(text, "&")
+            ::Rack::Utils.default_query_parser.parse_nested_query(env[::Rack::QUERY_STRING].to_s, "&")
           rescue *QUERY_ERRORS, ArgumentError => e
             failure("query_invalid", "Malformed query string: #{e.message}")
           end

@@ -114,6 +114,10 @@ module ParametersSpec
         .to raise_error(ArgumentError, /cannot be made a frozen, shareable value .*a factory may only refer to shareable values/)
       expect { Query[String, default: -> { 1 }] } # self is this example
         .to raise_error(ArgumentError, /write the factory in a class or module body: its self \(.*\) cannot be shared/)
+      expect { Query[Float, default: Process.method(:clock_gettime).to_proc] } # needs arguments nobody gives
+        .to raise_error(Adornment::Model::DefinitionError, /default: a factory takes no arguments/)
+      expect { Query[String, default: "a".method(:upcase).to_proc >> :to_s.to_proc] } # nor does a composed Proc say it needs none
+        .to raise_error(Adornment::Model::DefinitionError, /default: a factory takes no arguments/)
     end
 
     it "calls a default factory written in the class body for each request that omits the value" do
@@ -190,6 +194,38 @@ module ParametersSpec
         expect(details(request(app, :get, "/open?limit=x"))).to eq([
                                                                      { "loc" => %w[query limit], "msg" => "Input should be a valid integer, unable to parse string as an integer", "type" => "int_parsing" }
                                                                    ])
+      end
+    end
+
+    describe "Query[Model] with a field that is an object" do
+      let(:app) do
+        stub_const("NameFilter", Models.build(like: String))
+        stub_const("SearchIn", Models.build(name: Models.opt(NameFilter)))
+        out = echo
+        app_for(error_renderer: :json_api) do
+          Get "/search"
+          Output out
+          Params search: Query[SearchIn]
+          define_method(:search) { |search:| { got: search.to_h } }
+        end
+      end
+
+      def errors_of(path) = body_of(request(app, :get, path))["errors"].map { |error| [error["detail"], error["source"], error["meta"]] }
+
+      it "reads the object from bracketed names" do
+        expect(body_of(request(app, :get, "/search?name[like]=an"))).to eq("got" => { "name" => { "like" => "an" } })
+      end
+
+      it "refuses a name that is both a value and an object" do
+        expect(errors_of("/search?name=1&name[like]=an"))
+          .to match([[a_string_starting_with("Malformed query string: "), nil, { "type" => "query_invalid" }]])
+      end
+
+      it "gives the names it does not declare to the model, one without a value as an empty text" do
+        extra = "Extra inputs are not permitted"
+        expect(errors_of("/search?name[like]=an&x=1&x&y"))
+          .to eq([[extra, { "parameter" => "x" }, { "type" => "extra_forbidden" }], # a list is not echoed
+                  [extra, { "parameter" => "y" }, { "type" => "extra_forbidden", "input" => "" }]])
       end
     end
 
@@ -550,6 +586,54 @@ module ParametersSpec
         expect(body_of(response)).to eq("got" => [["hell", "o wo", "rld!"], "", "world", "hello world!"])
       end
 
+      it "refuses text where a file is expected" do
+        app = app_for do
+          Post "/files"
+          Output nil, status: 204
+          Params one: Upload, many: Upload[List[UploadFile]]
+          define_method(:files) { |one:, many:| nil }
+        end
+        response = request(app, :post, "/files", env: multipart([%w[one text], ["many", ["a.txt", "a"]], %w[many text]]))
+        message = "Value error, Expected UploadFile, received: String"
+        expect(details(response).map { |error| error.values_at("loc", "msg") }).to eq([[%w[body one], message], [["body", "many", 1], message]])
+      end
+
+      it "describes an UploadFile by its name, type and size" do
+        out = echo
+        app = app_for do
+          Post "/file"
+          Output out
+          Params file: Upload
+          define_method(:file) { |file:| { got: [file.inspect, file.size] } }
+        end
+        response = request(app, :post, "/file", env: multipart([["file", ["a.txt", "hello"]]]))
+        expect(body_of(response)).to eq("got" => ['#<Adornment::API::UploadFile "a.txt" text/plain 5 bytes>', 5])
+      end
+
+      it "reads a multipart body sent without a content-length" do
+        app = app_for do
+          Post "/file"
+          Output nil, status: 204
+          Params file: Upload
+          define_method(:file) { |file:| nil }
+        end
+        env = Rack::MockRequest.env_for("/file", method: "POST", **multipart([["file", ["a.txt", "hello"]]])).except("CONTENT_LENGTH")
+        expect(app.call(env).first).to eq(204)
+      end
+
+      it "answers as before when a tempfile cannot be removed" do
+        app = app_for do
+          Post "/file"
+          Output nil, status: 204
+          Params file: Upload
+          define_method(:file) do |file:|
+            file.io.define_singleton_method(:close!) { super(); raise Errno::EACCES }
+            nil
+          end
+        end
+        expect(request(app, :post, "/file", env: multipart([["file", ["a.txt", "hello"]]])).status).to eq(204)
+      end
+
       it "closes and unlinks multipart tempfiles after the response, after a downstream failure and after a parser failure" do
         kept = []
         app = app_for do
@@ -742,6 +826,20 @@ module ParametersSpec
         expect(details(request(app, :get, "/n?n=3"))).to eq([{ "loc" => %w[query n], "msg" => "must be even", "type" => "odd" }])
       end
 
+      it "reports a parameter that a plugin does not support when the app is built" do
+        plugin = Module.new
+        plugin.define_singleton_method(:compile) { |parameter| raise R::Validation::Unsupported, "#{parameter.name}: no Floats, please" }
+        problems = registry_problems do
+          build(endpoint do
+            Get "/n"
+            Output nil, status: 204
+            Params n: Query[Float]
+            define_method(:n) { |n:| nil }
+          end, validators: [plugin])
+        end
+        expect(problems).to eq(["n: no Floats, please"])
+      end
+
       it "rejects a constraint value of the wrong kind where it is written" do
         expect { Query[String, pattern: "^[a-z]+$"] }.to raise_error(Adornment::Model::DefinitionError, /pattern: must be a Regexp/)
         expect { Query[List[String], max_length: 2] }
@@ -835,6 +933,12 @@ module ParametersSpec
         expect { Path[Optional[Integer]] }.to raise_error(ArgumentError, /Path takes a scalar type/)
       end
 
+      it "rejects documentation of the wrong kind where it is written, all of it at once" do
+        expect { Query[Integer, title: :page, description: 1, examples: 2, deprecated: "no"] }
+          .to raise_error(ArgumentError, "Query[...] deprecated: must be true or false, got \"no\"; title: must be a String, got :page; " \
+                                         "description: must be a String, got 1; examples: must be an Array, got 2")
+      end
+
       it "defines the model types under Adornment::API, visible through Parameters, never at the top level" do
         expect([Boolean, Optional, List, Any, UploadFile]).to eq([R::Boolean, R::Optional, R::List, R::Any, R::UploadFile])
         expect([R::Boolean, R::Optional, R::List, R::Any]).to eq([Adornment::Model::Boolean, Adornment::Model::Optional, Adornment::Model::List, Adornment::Model::Any])
@@ -926,6 +1030,11 @@ module ParametersSpec
           Params other: Path[Integer]
           def a(other:) = nil
         end).to include(a_string_matching(%r{BadEndpoint#a: the route template /a/\{id\} has \{id\} but the Path parameters are other:}))
+        expect(problems_for do
+          Get "/a/{id}"
+          Output nil
+          def a = nil
+        end).to include(a_string_ending_with("has {id} but the Path parameters are none"))
       end
 
       it "checks types per kind and rejects whole-model defaults for flattened models" do
@@ -939,6 +1048,28 @@ module ParametersSpec
                                     a_string_matching(/b: a Query model cannot be Optional/),
                                     a_string_matching(/b: default: does not apply to a Query model/),
                                     a_string_matching(/c: Cookie\[T\] needs a scalar or a model/))
+      end
+
+      it "says what is wrong with a model it cannot read, in a list too" do
+        broken = stub_const("BrokenIn", Class.new { include Adornment::Model[] })
+        %i[x y].each do |name|
+          broken.Field(String, key: "a")
+          broken.attr_reader(name)
+        end
+        problems = problems_for do
+          Post "/one"
+          Output nil, status: 204
+          Params page: Query[broken], item: Body[broken]
+          def one(page:, item:) = nil
+
+          Post "/many"
+          Output nil, status: 204
+          Params items: Body[List[broken]]
+          def many(items:) = nil
+        end
+        expect(problems).to contain_exactly('BadEndpoint#one: page: BrokenIn: fields x, y are all written "a"',
+                                            'BadEndpoint#one: item: BrokenIn: fields x, y are all written "a"',
+                                            'BadEndpoint#many items: BrokenIn: fields x, y are all written "a"')
       end
     end
 

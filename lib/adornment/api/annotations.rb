@@ -9,7 +9,6 @@ module Adornment
 
     # `Output Redirect, status: 301`: the action returns the target URL, sent as `Location`.
     module Redirect
-      def self.inspect = "Adornment::API::Redirect"
     end
 
     # The method annotations, written above `def`. They are adornment-core types: named classes

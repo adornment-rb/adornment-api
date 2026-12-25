@@ -44,13 +44,8 @@ module Adornment
           # @return [Runtime::Param, Injected, DependencyRef, nil] nil when there are problems
           def compile(where, parameter, frame, problems, adapters, validators = NONE)
             annotation = parameter.annotation
-            kind = Rules.kind(annotation)
+            kind = Rules.kind(annotation) # never nil: `Params` refuses anything else when it is declared
             label = "#{where}: #{parameter.name}:"
-            unless kind
-              problems << "#{label} #{annotation.inspect} is not an adornment-api parameter annotation"
-              return nil
-            end
-
             before = problems.size
             compiled = case kind
                        when :request, :response, :security_scopes then Injected.new(name: parameter.name, kind: kind)
@@ -103,20 +98,10 @@ module Adornment
           def category(kind, type)
             return :scalar if Rules.scalar?(type)
 
-            if Rules.list?(type)
-              return :list if Rules.scalar?(Rules.unwrap(type.item)) || (kind == :body && castable?(type))
+            # Body lists may hold any type adornment-model can validate (Model classes, nested lists).
+            return (:list if kind == :body || Rules.scalar?(Rules.unwrap(type.item))) if Rules.list?(type)
 
-              return nil
-            end
-            Schema.build(type) ? :model : nil
-          end
-
-          # Body lists may hold any type adornment-model can validate (Model classes, nested lists).
-          def castable?(type)
-            Model::TypeAdapter.new(type)
-            true
-          rescue Model::DefinitionError
-            false
+            :model if Schema.build(type)
           end
 
           # A scalar or a list, validated by its own Field (the parameter itself: type, constraints),
