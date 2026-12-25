@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Shop::CategoriesEndpoint do
+RSpec.describe Shop::CategoriesRoutes do
   let(:garden) do
     { name: "Garden", slug: "garden", children: [{ name: "Tools", slug: "tools", children: [{ name: "Saws", slug: "saws" }] }] }
   end

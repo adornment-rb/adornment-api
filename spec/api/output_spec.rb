@@ -32,11 +32,13 @@ module OutputSpec
       out = Models.build(v: R::Any)
       plain = Struct.new(:a)
       own = Class.new { def to_json(*) = '{"own":true}' }
+      view = Class.new(SimpleDelegator) { def to_json(*) = '{"view":true}' }
       values = { "nan" => Float::NAN, "infinity" => [1, -Float::INFINITY], "binary" => "\xFF".b, "broken" => { a: ["\xFF"] }, "object" => Object.new,
                  "struct" => [[plain.new(1)]], "set" => Set[1],
+                 "file" => { a: [Tempfile.new] }, "delegator" => SimpleDelegator.new(own.new),
                  "data" => { "a" => [1, "x", nil, true, 1.5], b: :c, 1 => 2 }, "time" => Time.utc(2026, 1, 2, 3, 4, 5), "big" => 2**80,
                  "ratio" => Rational(1, 2), "symbols" => [:sym],
-                 "own" => own.new }
+                 "own" => own.new, "view" => view.new(plain.new(1)), "passed_on" => DelegateClass(own).new(own.new) }
       app = build(endpoint do
         Get "/v/{kind}"
         Output out
@@ -57,8 +59,10 @@ module OutputSpec
         "broken" => refused.call("a String that is not UTF-8 text (UTF-8, 1 bytes)"),
         "object" => refused.call("a Object, which has no JSON form"), "struct" => refused.call("a #{plain}, which has no JSON form"),
         "set" => refused.call("a Set, which has no JSON form"),
+        "file" => refused.call("a Tempfile, which has no JSON form"), "delegator" => refused.call("a SimpleDelegator, which has no JSON form"),
         "data" => '{"v":{"a":[1,"x",null,true,1.5],"b":"c","1":2}}', "time" => '{"v":"2026-01-02T03:04:05Z"}',
-        "big" => '{"v":1208925819614629174706176}', "ratio" => '{"v":"1/2"}', "symbols" => '{"v":["sym"]}', "own" => '{"v":{"own":true}}'
+        "big" => '{"v":1208925819614629174706176}', "ratio" => '{"v":"1/2"}', "symbols" => '{"v":["sym"]}', "own" => '{"v":{"own":true}}',
+        "view" => '{"v":{"view":true}}', "passed_on" => '{"v":{"own":true}}'
       )
     end
 

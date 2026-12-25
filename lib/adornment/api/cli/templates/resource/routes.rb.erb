@@ -1,0 +1,42 @@
+# frozen_string_literal: true
+
+module <%= namespace %>
+  class <%= routes %>
+    include Adornment::API::Endpoint[prefix: "<%= path %>", tags: ["<%= routes.delete_suffix("Routes") %>"]]
+
+    Get "/"
+    Output [<%= klass %>Response]
+    Params <%= many %>: Dep[<%= klass %>Repository]
+    def index(<%= many %>:) = <%= many %>.all
+
+    Get "/{id}"
+    Output <%= klass %>Response
+    Raises <%= klass %>NotFoundError
+    Params id: Path[Integer], <%= many %>: Dep[<%= klass %>Repository]
+    def show(id:, <%= many %>:) = <%= many %>.find(id)
+
+    Post "/"
+    Output <%= klass %>Response, status: 201, headers: { "Location" => String }
+    Params <%= one %>: Body[Create<%= klass %>Request], <%= many %>: Dep[<%= klass %>Repository], response: Response
+    def create(<%= one %>:, <%= many %>:, response:)
+      created = <%= many %>.create(<%= one %>.to_h)
+      response.headers["Location"] = "<%= path %>/#{created[:id]}"
+      created
+    end
+
+    Patch "/{id}"
+    Output <%= klass %>Response
+    Raises <%= klass %>NotFoundError
+    Params id: Path[Integer], changes: Body[Update<%= klass %>Request], <%= many %>: Dep[<%= klass %>Repository]
+    def update(id:, changes:, <%= many %>:) = <%= many %>.update(id, changes.to_h)
+
+    Delete "/{id}"
+    Output nil, status: 204
+    Raises <%= klass %>NotFoundError
+    Params id: Path[Integer], <%= many %>: Dep[<%= klass %>Repository]
+    def destroy(id:, <%= many %>:)
+      <%= many %>.delete(id)
+      nil
+    end
+  end
+end

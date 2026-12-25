@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Shop::UsersEndpoint do
+RSpec.describe Shop::UsersRoutes do
   describe "POST /users" do
     it "registers a customer" do
       post_json "/users", { email: "cy@example.com", name: "Cy", password: "longenough" }

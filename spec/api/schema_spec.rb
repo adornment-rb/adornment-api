@@ -59,6 +59,22 @@ module SchemaSpec
     def dump(value) = @adapter.dump(value)
   end
 
+  class Letter
+    include Adornment::Model[]
+
+    Field Any
+    attr_reader :scan
+  end
+
+  # An adapter that takes a file where the model says Any.
+  class LetterAdapter < R::ModelAdapter
+    def self.handles?(schema) = schema == Letter
+
+    def with_casing(_style) = self
+    def for_input(_input) = self
+    def validate(input) = super(input.merge("scan" => R::UploadFile.from(input["scan"])))
+  end
+
   RSpec.describe "schema adapters" do
     around do |example|
       registered = R::Schema.adapters
@@ -108,6 +124,18 @@ module SchemaSpec
         stub_const("PersonIn", person)
         expect { endpoint { Params person: Body[PersonIn] } }.to raise_error(Adornment::Model::DefinitionError, /is not a type/)
       end
+    end
+
+    it "decides itself what it takes, a file for an Any too" do
+      R::Schema.register(Letter, LetterAdapter)
+      out = Models.build(text: String)
+      app = build(endpoint do
+        Post "/letters"
+        Output out
+        Params letter: Form[Letter]
+        define_method(:create) { |letter:| { text: letter.scan.read } }
+      end)
+      expect(body_of(request(app, :post, "/letters", env: multipart([["scan", ["a.txt", "hello"]]])))).to eq("text" => "hello")
     end
 
     describe "of one Model class" do

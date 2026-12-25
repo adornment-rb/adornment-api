@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Shop::PreferencesEndpoint do
+RSpec.describe Shop::PreferencesRoutes do
   describe "PUT /preferences/currency" do
     it "sets the currency cookie, which the item search then uses" do
       put_json "/preferences/currency", { currency: "EUR" }

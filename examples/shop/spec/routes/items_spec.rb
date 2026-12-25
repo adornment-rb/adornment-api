@@ -2,7 +2,7 @@
 
 require "time"
 
-RSpec.describe Shop::ItemsEndpoint do
+RSpec.describe Shop::ItemsRoutes do
   def ids = body["items"].map { |item| item["id"] }
 
   def upload(name, content, type) = Rack::Test::UploadedFile.new(StringIO.new(content), type, original_filename: name)
@@ -114,7 +114,7 @@ RSpec.describe Shop::ItemsEndpoint do
       errors = StringIO.new
       get "/items/1", {}, "rack.errors" => errors
       expect(status).to eq(500)
-      expect(errors.string).to include("ItemsEndpoint#show", "name Input should be a valid string")
+      expect(errors.string).to include("ItemsRoutes#show", "name Input should be a valid string")
     end
   end
 

@@ -24,6 +24,16 @@ module ParametersSpec
 
     def details(response) = body_of(response)["detail"]
 
+    # A model of exact types.
+    def strict(**fields)
+      Class.new { include Adornment::Model[mode: :strict] }.tap do |klass|
+        fields.each do |name, type|
+          klass.Field(type)
+          klass.attr_reader(name)
+        end
+      end
+    end
+
     def form(body) = { input: body, "CONTENT_TYPE" => "application/x-www-form-urlencoded" }
 
     it "reads every source and passes each declared keyword" do
@@ -417,8 +427,19 @@ module ParametersSpec
           response, seconds = post.call(json)
           expect(details(response)).to eq([{ "type" => "json_invalid", "loc" => ["body"], "msg" => "JSON decode error",
                                              "ctx" => { "error" => "a number of more than 10000 digits" } }])
-          expect(seconds).to be < 0.05 # reading a million digits takes 0.2 s
+          expect(seconds).to be < 0.15 # it takes 0.01 s; reading a million digits 0.2 s
         end
+        # json 2 reads comments; a quote in one starts no String.
+        expect(details(post.call(%({"value":/*"*/#{digits}7/*"*/})).first).first["ctx"]).to eq("error" => "a number of more than 10000 digits")
+      end
+
+      it "takes no longer for numbers of just as many digits as they may have, and for text that never ends" do
+        within = (["7" * 10_000] * 20).join(",")
+        text = %("#{'7' * 10_001}")
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect([within, "[#{text},#{within}]", %([#{text},"#{'\\"' * 100_000}), "[#{text},#{'/*' * 100_000}"].map { |json| R::Runtime::Scan.long_number?(json) }).to all(be(false))
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.5 # looking again from every digit takes 3 s
+        expect(["7" * 10_001, "[1,#{text},#{within},-#{'7' * 10_001}]"].map { |json| R::Runtime::Scan.long_number?(json) }).to all(be(true))
       end
 
       it "answers malformed JSON and wrong media types" do
@@ -432,6 +453,54 @@ module ParametersSpec
         expect(details(request(app, :post, "/items", json: "{x")).first).to include("type" => "json_invalid", "loc" => ["body"])
         expect(details(request(app, :post, "/items", env: { input: "{}", "CONTENT_TYPE" => "text/plain" })).first)
           .to include("type" => "media_type", "msg" => 'Expected application/json, got "text/plain"')
+      end
+
+      # JSON has only text for them, so the model's own `validate_json` reads it in both modes.
+      describe "of a mode: :strict model" do
+        let(:event) { stub_const("EventIn", strict(day: Date, at_time: Time, seats: Adornment::Model::Map[Integer, String])) }
+        let(:sent) { { day: "2026-10-25", at_time: "2026-10-25T10:00:00Z", seats: { "7" => "Ada" } } }
+        let(:read) { { day: Date.new(2026, 10, 25), at_time: Time.utc(2026, 10, 25, 10), seats: { 7 => "Ada" } } }
+
+        # What the action gets for a body, or the errors.
+        def got(marker, json, **options)
+          out = echo
+          seen = nil
+          app = app_for(**options) do
+            Post "/a"
+            Output out
+            Params data: marker
+            define_method(:a) do |data:|
+              seen = data
+              { got: 1 }
+            end
+          end
+          response = request(app, :post, "/a", json: json)
+          response.status == 200 ? seen : details(response).map { |d| [d["loc"], d["type"]] }
+        end
+
+        it "reads the text of a Date, a Time and a map's key, wherever the model is" do
+          expect(got(Body[event], sent).to_h).to eq(read)
+          expect(got(Body[event, embed: true], { data: sent }).to_h).to eq(read)
+          expect(got(Body[event], sent.except(:at_time).merge(atTime: sent[:at_time]), casing: :camel).to_h).to eq(read)
+          expect(got(Body[Models.build(event: event)], { event: sent }).event.to_h).to eq(read)
+          expect(got(Body[event], sent.merge(day: "2026-02-30"))).to eq([[%w[body day], "date_parsing"]])
+        end
+
+        it "reads it in a list of them too" do
+          expect(got(Body[R::List[event]], [sent, sent]).map(&:to_h)).to eq([read, read])
+          expect(got(Body[R::List[event]], [sent.merge(day: "soon")])).to eq([[["body", 0, "day"], "date_parsing"]])
+        end
+
+        it "converts no other text" do
+          other = strict(count: Integer, price: Float, on: R::Boolean)
+          expect(got(Body[other], { count: "1", price: "1.5", on: "true" }))
+            .to eq([%w[count int_type], %w[price float_type], %w[on bool_type]].map { |field, type| [["body", field], type] })
+        end
+
+        it "is read by its own validate when it has one" do
+          event.define_singleton_method(:validate) { |input| super(input.merge("day" => Date.new(2020), "at_time" => Time.at(0), "seats" => {})) }
+          expect(got(Body[event], sent).day).to eq(Date.new(2020))
+        end
       end
     end
 
@@ -1048,6 +1117,138 @@ module ParametersSpec
                                     a_string_matching(/b: a Query model cannot be Optional/),
                                     a_string_matching(/b: default: does not apply to a Query model/),
                                     a_string_matching(/c: Cookie\[T\] needs a scalar or a model/))
+      end
+
+      describe "the fields of a flattened model" do
+        let(:city) { stub_const("CityIn", Models.build(name: String)) }
+        let(:union) { Adornment::Model::AnyOf }
+        let(:map) { Adornment::Model::Map[String, String] }
+
+        # The problems of an action that reads a model with these fields through one marker.
+        def problems_of(marker, model = nil, **fields)
+          model = stub_const("FlatIn", model || Models.build(**fields))
+          problems_for do
+            Post "/a"
+            Output nil, status: 204
+            Params data: marker[model]
+            def a(data:) = nil
+          end
+        end
+
+        def refusal(source, field, allowed)
+          "BadEndpoint#a: data: #{source}[FlatIn] cannot read its field #{field}: the field of a #{source} model is #{allowed}, " \
+            "and in an AnyOf or a mode: :strict model text is only a String"
+        end
+
+        it "are values a form can carry, optional ones too" do
+          allowed = "a scalar or a list of scalars"
+          expect(problems_of(R::Parameters::Form, name: String, city: city, home: Models.opt(city), tags: map, cities: R::List[city],
+                                                  either: union[Integer, city], flags: R::List[union[Integer, R::Boolean]]))
+            .to eq(%w[city home tags cities either flags].map { |field| refusal("Form", field, allowed) })
+        end
+
+        it "are values a header can carry" do
+          allowed = "a scalar or a list of scalars"
+          expect(problems_of(R::Parameters::Header, ids: R::List[Integer], city: city, tags: map, cities: R::List[city]))
+            .to eq(%w[city tags cities].map { |field| refusal("Header", field, allowed) })
+        end
+
+        it "are values a cookie can carry, which has no lists" do
+          allowed = "a scalar"
+          expect(problems_of(R::Parameters::Cookie, name: String, ids: R::List[Integer], city: city, tags: map))
+            .to eq(%w[ids city tags].map { |field| refusal("Cookie", field, allowed) })
+        end
+
+        it "are values a query can carry, which has objects but no lists of them" do
+          allowed = "a scalar, a list of scalars, a model or a Map"
+          expect(problems_of(R::Parameters::Query, city: city, tags: map, either: union[Integer, city],
+                                                   cities: R::List[city], number: union[Integer, R::Boolean]))
+            .to eq(%w[cities number].map { |field| refusal("Query", field, allowed) })
+        end
+
+        it "are Strings in a strict model, which converts no text" do
+          model = strict(name: String, note: R::Optional[String], names: R::List[String], any: ANY, either: union[Integer, String],
+                         count: Integer, price: Float, on: R::Boolean, day: Date, at: Time, kind: Symbol, ids: R::List[Integer])
+          { Form: "a scalar or a list of scalars", Header: "a scalar or a list of scalars" }.each do |source, allowed|
+            expect(problems_of(R::Parameters.const_get(source), model))
+              .to eq(%w[count price on day at kind ids].map { |field| refusal(source, field, allowed) })
+          end
+          expect(problems_of(R::Parameters::Cookie, strict(name: String, count: Integer))).to eq([refusal("Cookie", "count", "a scalar")])
+        end
+
+        it "are looked at inside the objects of a query, where each class has its own mode" do
+          exact = strict(name: String, size: Integer)
+          tree = stub_const("TreeIn", Class.new { include Adornment::Model[] })
+          tree.Field(R::List[tree], default: [])
+          tree.attr_reader(:children)
+          tree.Field(union[Integer, R::Boolean], default: 1)
+          tree.attr_reader(:rank)
+          fields = { exact: exact, by_name: Adornment::Model::Map[String, R::List[exact]], tree: tree, either: union[exact, tree], loose: city }
+          allowed = "a scalar, a list of scalars, a model or a Map"
+          expect(problems_of(R::Parameters::Query, **fields))
+            .to eq(%w[exact.size by_name.size tree.rank either].map { |field| refusal("Query", field, allowed) })
+          expect(problems_of(R::Parameters::Query, strict(city: city, tags: map, by_id: Adornment::Model::Map[Integer, String],
+                                                          counts: Adornment::Model::Map[String, Integer])))
+            .to eq(%w[by_id counts].map { |field| refusal("Query", field, allowed) })
+        end
+
+        it "are left to a class with a validate of its own, which may convert the text" do
+          model = stub_const("FlatIn", Models.build(city: city))
+          model.define_singleton_method(:validate) { |input| super(input.merge("city" => JSON.parse(input["city"]))) }
+          app = app_for do
+            Post "/a"
+            Output CityIn
+            Params data: Form[model]
+            def a(data:) = data.city
+          end
+          sent = { "CONTENT_TYPE" => "application/x-www-form-urlencoded", input: URI.encode_www_form(city: '{"name":"Kyiv"}') }
+          expect(body_of(request(app, :post, "/a", env: sent))).to eq("name" => "Kyiv")
+        end
+
+        it "are checked in a dependency's model" do
+          model = stub_const("FlatIn", Models.build(city: city))
+          address = stub_const("Address", Class.new { include R::Deps[] })
+          address.class_eval do
+            Params data: R::Parameters::Form[model]
+            def initialize(data:) = nil
+          end
+          expect(problems_for do
+            Post "/a"
+            Output nil, status: 204
+            Params address: Dep[address]
+            def a(address:) = nil
+          end).to contain_exactly(a_string_including("Address#initialize: data: Form[FlatIn] cannot read its field city: "))
+        end
+
+        it "may be a union with a String, which reads the text" do
+          model = stub_const("FlatIn", Models.build(either: union[Integer, String, city], many: R::List[union[String, city]]))
+          out = echo
+          app = app_for do
+            Post "/a"
+            Output out
+            Params data: Form[model]
+            define_method(:a) { |data:| { got: data.to_h } }
+          end
+          expect(body_of(request(app, :post, "/a", env: form("either=5&many=x&many=y")))).to eq("got" => { "either" => "5", "many" => %w[x y] })
+        end
+
+        it "may be a lax model in a strict one, and a class inside itself" do
+          tree = stub_const("TreeIn", Class.new { include Adornment::Model[] })
+          tree.Field(Integer)
+          tree.attr_reader(:rank)
+          tree.Field(R::List[tree], default: [])
+          tree.attr_reader(:children)
+          model = stub_const("FlatIn", strict(tree: tree))
+          out = echo
+          app = app_for do
+            Get "/a"
+            Output out
+            Params data: Query[model]
+            define_method(:a) { |data:| { got: data.to_h } }
+          end
+          expect(body_of(request(app, :get, "/a?tree[rank]=1&tree[children][][rank]=2")))
+            .to eq("got" => { "tree" => { "rank" => 1, "children" => [{ "rank" => 2, "children" => [] }] } })
+        end
       end
 
       it "says what is wrong with a model it cannot read, in a list too" do

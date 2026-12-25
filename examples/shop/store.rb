@@ -20,7 +20,7 @@ module Shop
 
     attr_reader :users, :categories, :brands, :items, :variants, :orders, :reviews, :reports, :tokens, :failed_logins, :idempotency_keys
 
-    # Read-only mode: writes answer 503 (AdminEndpoint turns it on and off).
+    # Read-only mode: writes answer 503 (AdminRoutes turns it on and off).
     attr_accessor :read_only
 
     def initialize

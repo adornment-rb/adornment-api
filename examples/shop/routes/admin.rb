@@ -3,7 +3,7 @@
 module Shop
   # Every operation here runs RequireAdmin first (`dependencies:`, its value discarded) and
   # documents its errors (`raises:`), without repeating them on each.
-  class AdminEndpoint
+  class AdminRoutes
     include Adornment::API::Endpoint[prefix: "/admin", tags: ["Admin"], dependencies: [RequireAdmin],
                                      raises: [UnauthorizedError, ForbiddenError]]
 

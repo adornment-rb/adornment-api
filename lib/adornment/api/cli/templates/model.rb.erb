@@ -1,0 +1,12 @@
+# frozen_string_literal: true
+
+module <%= namespace %>
+<%- if comment -%>
+  # <%= comment %>
+<%- end -%>
+  class <%= klass %>
+    include Adornment::Model[<%= settings %>]
+
+<%= body -%>
+  end
+end

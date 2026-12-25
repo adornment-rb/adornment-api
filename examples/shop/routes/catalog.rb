@@ -7,7 +7,7 @@ module Shop
   # (`selection: true`); declared meta on a page of items and on every item; pagination; and
   # JSON:API request documents to create and replace an item, with to-one and to-many
   # relationships, an object attribute and an idempotency key.
-  class CatalogEndpoint
+  class CatalogRoutes
     include Adornment::API::Endpoint[prefix: "/catalog", tags: ["Catalog"]]
 
     # The documents' member names: JSON:API's dashed convention (`available-from`), while the

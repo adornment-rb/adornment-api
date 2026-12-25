@@ -6,7 +6,7 @@ module Shop
   #
   # `Raises` lists the domain exceptions themselves: OpenAPI documents what each maps to (`from`
   # in errors/, PaymentErrorHandlers for PaymentFailed).
-  class OrdersEndpoint
+  class OrdersRoutes
     include Adornment::API::Endpoint[prefix: "/orders", tags: ["Orders"]]
 
     Post "/quote"

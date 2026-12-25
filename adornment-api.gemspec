@@ -24,10 +24,12 @@ Gem::Specification.new do |spec|
   spec.metadata["bug_tracker_uri"] = "#{spec.homepage}/issues"
   spec.metadata["rubygems_mfa_required"] = "true"
 
-  spec.files = Dir["lib/**/*.rb", "sig/**/*.rbs", "README.md", "CHANGELOG.md", "LICENSE"]
+  spec.files = Dir["lib/**/*.{rb,erb}", "exe/*", "sig/**/*.rbs", "README.md", "CHANGELOG.md", "LICENSE"]
   spec.require_paths = ["lib"]
+  spec.bindir = "exe"
+  spec.executables = ["adorn"]
 
-  spec.add_dependency "adornment-core", "~> 0.1"
-  spec.add_dependency "adornment-model", "~> 0.2", ">= 0.2.2"
+  spec.add_dependency "adornment-core", "~> 0.1", ">= 0.1.3"
+  spec.add_dependency "adornment-model", "~> 0.2", ">= 0.2.3"
   spec.add_dependency "rack", ">= 2.2", "< 4"
 end

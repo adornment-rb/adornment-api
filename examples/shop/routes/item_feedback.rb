@@ -2,8 +2,8 @@
 
 module Shop
   # What buyers say about items: reviews (signed in) and reports (anyone). Same prefix and tag as
-  # ItemsEndpoint: an endpoint class is a unit of code, not of URL space.
-  class ItemFeedbackEndpoint
+  # ItemsRoutes: an endpoint class is a unit of code, not of URL space.
+  class ItemFeedbackRoutes
     include Adornment::API::Endpoint[prefix: "/items", tags: ["Items"]]
 
     Get "/{id}/reviews"

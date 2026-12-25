@@ -159,9 +159,11 @@ module Adornment
         METHOD = /\A[a-z_][A-Za-z0-9_]*[?!]?\z/
         KEYWORD = /\A[a-z_][A-Za-z0-9_]*\z/
 
-        # @return [Proc, nil] `call(endpoint_instance, kwargs)`; nil when the names do not allow it
+        # @return [Proc] `call(endpoint_instance, kwargs)`
         def self.for(method_name, keywords)
-          return nil unless METHOD.match?(method_name) && keywords.all? { |keyword| KEYWORD.match?(keyword) }
+          unless METHOD.match?(method_name) && keywords.all? { |keyword| KEYWORD.match?(keyword) }
+            return -> (target, kwargs) { target.public_send(method_name, **kwargs) }
+          end
 
           arguments = keywords.map { |keyword| "#{keyword}: kwargs[:#{keyword}]" }.join(", ")
           module_eval(<<~RUBY, __FILE__, __LINE__ + 1)
@@ -224,9 +226,11 @@ module Adornment
           @default_status = output.default_status
           @status_labels = output.statuses.to_h { |status| [status, "#{@label} (#{status})".freeze] }.freeze
           @declared_headers = output.header_specs.to_h { |status, spec| [status, !spec.empty?] }.freeze
+          @body_reader = plan.params.grep(BodyParam).first&.text # there is one at most: several bodies are read by key
           @resolver = PointerResolver.new(plan.params)
           json_api = output.responses.values.grep(Outputs::JSONAPIBody)
-          @json_api = json_api_negotiation && !json_api.empty?
+          @answers_json_api = json_api_negotiation && !json_api.empty?
+          @reads_json_api = json_api_negotiation && plan.params.any? { |param| param.adapter.is_a?(JSONAPI::RequestAdapter) }
           @selector = json_api.find(&:selection) # whose resource graph the request's include/fields are checked against
           freeze
         end
@@ -237,12 +241,17 @@ module Adornment
         # @return [Integer] the status of the first `Output`
         attr_reader :default_status
 
+        # @return [#read, nil] what may read the whole body in one step
+        # @api private
+        attr_reader :body_reader
+
         # @return [Array<Integer>] every `Output` status
         def statuses = @output.statuses
 
-        # @return [Boolean] whether it answers 406 and 415 to JSON:API media types with parameters
+        # @return [Array<Class>] the errors it answers to JSON:API media types with parameters: a 415 when
+        #   it reads or answers JSON:API, a 406 when it answers it
         # @api private
-        def negotiates? = @json_api
+        def negotiation = [(NotAcceptable if @answers_json_api), (UnsupportedMediaType if @answers_json_api || @reads_json_api)].compact
 
         # @return [Hash{Integer => Object}] the body of each `Output`, by status
         def outputs = @output.responses
@@ -267,20 +276,22 @@ module Adornment
         private
 
         def dispatch(env, values)
-          if @json_api
-            refused = JSONAPI.negotiate(env)
+          if @answers_json_api || @reads_json_api
+            refused = JSONAPI.negotiate(env, answers: @answers_json_api)
             return respond(env, refused) if refused
           end
           selection = select(env) if @selector
           return respond(env, selection) if selection.is_a?(HTTPError)
 
           ctx = Context.new(env, self) if @contextual
+          return around(ctx, env, values, selection) if @plan.around?
+
           if @takes_arguments
             kwargs = {}
             details = @plan.call(ctx, values, kwargs)
             return respond(env, RequestValidationError.of(details)) unless details.empty?
 
-            value = @invoker ? @invoker.call(@endpoint.new, kwargs) : @endpoint.new.public_send(@method_name, **kwargs)
+            value = @invoker.call(@endpoint.new, kwargs)
           else
             value = @endpoint.new.public_send(@method_name)
           end
@@ -292,6 +303,15 @@ module Adornment
           @reporter.renderer.fallback
         rescue *Reporter::UNHANDLED => e
           respond(env, @reporter.convert(env, e, @label))
+        end
+
+        # The action inside the `Around()` methods of its dependencies. The response is written there too:
+        # an output that does not fit is an error for them, and what they raise can still change the answer.
+        def around(ctx, env, values, selection)
+          response = nil
+          done = @plan.around(ctx, values) { |kwargs| response = ctx.close(render(@invoker.call(@endpoint.new, kwargs), ctx, env, selection)) }
+        ensure # a body that will not be sent is closed here, as the server closes the others
+          response[2].close if response && !done && response[2].respond_to?(:close)
         end
 
         # The request's JSON:API `include`/`fields`, validated before the action runs. A query

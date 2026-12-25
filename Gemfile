@@ -17,6 +17,7 @@ gem "roda", "~> 3.100"          # benchmarks and their specs
 gem "rspec", "~> 3.13"
 gem "simplecov", "~> 1.2", require: false # COVERAGE=1
 gem "webrick", "~> 1.8"
+gem "zeitwerk", "~> 2.7" # loads the app that `adorn new` writes (spec/api/cli_spec.rb)
 
 # Lint and type signatures only: `BUNDLE_WITH=tooling bundle install`.
 group :tooling, optional: true do

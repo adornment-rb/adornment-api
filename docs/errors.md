@@ -66,7 +66,7 @@ class NameTaken < Adornment::API::HTTPError[status: 409, title: "Name taken", de
   def detail = "#{value} is taken"
 end
 
-class ItemsEndpoint
+class ItemsRoutes
   include Adornment::API::Endpoint
 
   Get "/items/{name}"
@@ -164,7 +164,7 @@ class SoldOut < ShopError[status: 409]
   def title = left.zero? ? "Sold out" : "Nearly sold out" # of one error
 end
 
-class StockEndpoint
+class StockRoutes
   include Adornment::API::Endpoint
 
   Get "/stock/{left}"
@@ -208,7 +208,7 @@ must not: either is a 500, with the reason in the log.
 ```ruby
 class TooManyOrders < Adornment::API::HTTPError[status: 429, headers: { "Retry-After" => Integer }]; end
 
-class QuotaEndpoint
+class QuotaRoutes
   include Adornment::API::Endpoint
 
   Post "/quota"
@@ -234,6 +234,7 @@ curl --json '{"name":"lamp"}' localhost:9292/quota   # 429  {"code":"too_many_or
 |---|---|
 | `Raises NameTaken` above an action | that action |
 | `Raises Unauthorized` above `def initialize` of a [dependency](../README.md#dependencies) | every action that builds the dependency |
+| `Raises Unavailable` above its [`Around()`](../README.md#around-the-request-around) method | the same actions |
 | `include Adornment::API::Endpoint[raises: [NameTaken]]` | every action of the class |
 
 It is documentation that is checked, not a filter: an `HTTPError` that no `Raises` names is answered all
@@ -246,7 +247,7 @@ Parameters are checked before the action runs. For a rule only the action can ch
 the client has one kind of answer to read:
 
 ```ruby
-class RenamesEndpoint
+class RenamesRoutes
   include Adornment::API::Endpoint
 
   Post "/renames"
@@ -314,7 +315,7 @@ class OutOfStock < Adornment::API::HTTPError[status: 409, title: "Out of stock"]
   from(Warehouse::Late) { |exception| { detail: "Back in #{exception.days} days", source: [:item, :name] } }
 end
 
-class PicksEndpoint
+class PicksRoutes
   include Adornment::API::Endpoint
 
   Post "/picks"
@@ -366,7 +367,7 @@ class PaymentErrors
   end
 end
 
-class PaymentsEndpoint
+class PaymentsRoutes
   include Adornment::API::Endpoint
 
   Post "/payments"
@@ -377,7 +378,7 @@ class PaymentsEndpoint
 end
 
 class PaymentsApp < Adornment::API::App[error_handlers: [PaymentErrors]]
-  mount PaymentsEndpoint
+  mount PaymentsRoutes
 end
 ```
 
@@ -428,7 +429,7 @@ class DuplicateItem < Adornment::API::HTTPError[status: 409, title: "Duplicate i
   attr_reader :value
 end
 
-class CatalogEndpoint
+class CatalogRoutes
   include Adornment::API::Endpoint
 
   Post "/catalog"
@@ -439,7 +440,7 @@ class CatalogEndpoint
 end
 
 class CatalogApp < Adornment::API::App[error_renderer: :json_api]
-  mount CatalogEndpoint
+  mount CatalogRoutes
 end
 ```
 
@@ -507,7 +508,7 @@ class ProblemDetails < Adornment::API::ErrorRenderer
   def invalid?(error_class) = error_class <= Adornment::API::RequestValidationError
 end
 
-class ShelvesEndpoint
+class ShelvesRoutes
   include Adornment::API::Endpoint
 
   Post "/shelves"
@@ -518,7 +519,7 @@ class ShelvesEndpoint
 end
 
 class ShelvesApp < Adornment::API::App[error_renderer: ProblemDetails.new]
-  mount ShelvesEndpoint
+  mount ShelvesRoutes
 end
 ```
 
@@ -565,7 +566,7 @@ class ErrorList < Adornment::API::ErrorRenderer
   def envelope(error) = { type: "object", properties: { errors: { type: "array", items: error } }, required: %w[errors] }
 end
 
-class BinsEndpoint
+class BinsRoutes
   include Adornment::API::Endpoint
 
   Post "/bins"
@@ -576,7 +577,7 @@ class BinsEndpoint
 end
 
 class BinsApp < Adornment::API::App[error_renderer: ErrorList.new]
-  mount BinsEndpoint
+  mount BinsRoutes
 end
 ```
 
@@ -622,7 +623,7 @@ class PlainErrors < Adornment::API::ErrorRenderer
   def schema(*) = ErrorOut
 end
 
-class PlainEndpoint
+class PlainRoutes
   include Adornment::API::Endpoint
 
   Get "/plain"
@@ -632,7 +633,7 @@ class PlainEndpoint
 end
 
 class PlainApp < Adornment::API::App[error_renderer: PlainErrors.new]
-  mount PlainEndpoint
+  mount PlainRoutes
 end
 ```
 
@@ -675,7 +676,7 @@ An object that is no `ErrorRenderer` can be one as well, if it answers `render(e
 class LampBroken < Adornment::API::HTTPError[status: 409, description: "It has no bulb"]; end
 class LampSold < Adornment::API::HTTPError[status: 409, title: "Already sold"]; end
 
-class LampsEndpoint
+class LampsRoutes
   include Adornment::API::Endpoint
 
   Delete "/lamp"
@@ -734,7 +735,7 @@ client gets:
 
 ```ruby
 begin
-  ItemsEndpoint.new.show(name: "desk")
+  ItemsRoutes.new.show(name: "desk")
 rescue ItemNotFound => e
   [e.status, e.code, e.detail] # => [404, "item_not_found", "Not Found"]
 end

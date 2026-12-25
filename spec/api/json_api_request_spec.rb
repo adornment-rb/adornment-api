@@ -234,6 +234,16 @@ RSpec.describe "JSON:API request documents" do
     expect(post("/offices", document, type).first).to eq(415)
     off = Rack::MockRequest.new(app(json_api_negotiation: false))
     expect(off.post("/offices", "CONTENT_TYPE" => type, input: JSON.generate(document)).status).to eq(201)
+    expect(off.post("/lenient", "CONTENT_TYPE" => type, input: JSON.generate(document)).status).to eq(204)
+  end
+
+  it "answers 415 where it only reads a document, and leaves Accept alone there" do
+    type = "application/vnd.api+json; charset=utf-8"
+    %w[/lenient /optional].each do |path|
+      expect(post(path, document, type).first).to eq(415)
+      accepted = client.post(path, "CONTENT_TYPE" => "application/vnd.api+json", "HTTP_ACCEPT" => type, input: JSON.generate(document))
+      expect(accepted.status).to eq(204)
+    end
   end
 
   describe "Query[Model] with a nested model" do
@@ -335,6 +345,23 @@ RSpec.describe "JSON:API request documents" do
       content = JSON.parse(client.get("/openapi.json").body).dig("paths", "/views", "get", "responses", "200", "content")
       expect(content.dig("application/vnd.api+json", "schema", "anyOf").size).to eq(2)
     end
+  end
+
+  it "reads the text of a Date and a Time in a mode: :strict resource, as any JSON body does" do
+    visit = stub_const("VisitIn", Class.new do
+      include Adornment::Model[mode: :strict]
+      include Adornment::API::JSONAPI::Resource[type: "visit"]
+
+      Field Adornment::Model::Optional[String], default: nil
+      attr_reader :id
+
+      Field Date
+      attr_reader :starts_on
+    end)
+    adapter = Adornment::API::JSONAPI::RequestAdapter.new(Adornment::API::JSONAPI[visit], :kebab)
+    document = -> (day) { { "data" => { "type" => "visit", "attributes" => { "starts-on" => day } } } }
+    expect(adapter.validate(document.call("2026-10-25")).value.starts_on).to eq(Date.new(2026, 10, 25))
+    expect(adapter.validate(document.call("soon")).issues.map { |issue| [issue.type, issue.path] }).to eq([["date_parsing", %i[data attributes starts-on]]])
   end
 
   describe "OpenAPI" do

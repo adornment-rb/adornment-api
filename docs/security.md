@@ -109,7 +109,7 @@ GATEWAY = S::OpenIdConnect.new(
   }
 )
 
-class ProfileEndpoint
+class ProfileRoutes
   include Adornment::API::Endpoint
 
   Get "/profile"
@@ -145,7 +145,7 @@ Make a scheme once and keep it in a constant: it is frozen, and many endpoints c
 ```ruby
 API_KEY = S::APIKeyHeader.new(name: "X-API-Key")
 
-class ReportsEndpoint
+class ReportsRoutes
   include Adornment::API::Endpoint
 
   Get "/reports"
@@ -180,7 +180,7 @@ cannot be sent, such as a download link, with a key that is good for little else
 ```ruby
 LINK_KEY = S::APIKeyQuery.new(name: "key", description: "The key in the link we emailed")
 
-class DownloadsEndpoint
+class DownloadsRoutes
   include Adornment::API::Endpoint
 
   Get "/downloads"
@@ -207,7 +207,7 @@ curl "localhost:9292/downloads?key=key-ann"   # 200  {"caller":"ann"}
 ```ruby
 SESSION = S::APIKeyCookie.new(name: "session")
 
-class AccountEndpoint
+class AccountRoutes
   include Adornment::API::Endpoint
 
   Get "/account"
@@ -245,7 +245,7 @@ These read `Authorization: <scheme> <credentials>`. The name of the scheme is ma
 ```ruby
 BASIC = S::HTTPBasic.new(realm: "admin")
 
-class StatsEndpoint
+class StatsRoutes
   include Adornment::API::Endpoint
 
   Get "/stats"
@@ -276,7 +276,7 @@ checks nothing. The value has `scheme` and `credentials` (the token).
 ```ruby
 BEARER = S::HTTPBearer.new(bearer_format: "JWT")
 
-class InvoicesEndpoint
+class InvoicesRoutes
   include Adornment::API::Endpoint
 
   Get "/invoices"
@@ -308,7 +308,7 @@ challenge. Prefer Basic over TLS unless a client you cannot change speaks only D
 ```ruby
 DIGEST = S::HTTPDigest.new(auto_error: false)
 
-class MetersEndpoint
+class MetersRoutes
   include Adornment::API::Endpoint
 
   Get "/meters"
@@ -341,7 +341,7 @@ To take several, make a scheme object for each ([either](#either-a-or-b)).
 ```ruby
 LEGACY = S::HTTPBase.new(scheme: "Token", scheme_name: "LegacyToken")
 
-class LegacyEndpoint
+class LegacyRoutes
   include Adornment::API::Endpoint
 
   Get "/legacy"
@@ -394,7 +394,7 @@ PASSWORD = S::OAuth2PasswordBearer.new(
   scopes: { "items:read" => "See items", "items:write" => "Change items" }
 )
 
-class PasswordTokenEndpoint
+class PasswordTokenRoutes
   include Adornment::API::Endpoint
 
   Post "/token"
@@ -407,7 +407,7 @@ class PasswordTokenEndpoint
   end
 end
 
-class MeEndpoint
+class MeRoutes
   include Adornment::API::Endpoint
 
   Get "/me"
@@ -473,7 +473,7 @@ end
 
 class InvalidGrant < Adornment::API::HTTPError[status: 400]; end
 
-class CodeTokenEndpoint
+class CodeTokenRoutes
   include Adornment::API::Endpoint
 
   Post "/oauth/token"
@@ -494,7 +494,7 @@ class CodeTokenEndpoint
   def s256(verifier) = [Digest::SHA256.digest(verifier)].pack("m0").tr("+/", "-_").delete("=")
 end
 
-class OrdersEndpoint
+class OrdersRoutes
   include Adornment::API::Endpoint
 
   Get "/orders"
@@ -541,7 +541,7 @@ SERVICES = S::OAuth2.new(
 )
 CLIENT = S::HTTPBasic.new(realm: "clients", scheme_name: "Client")
 
-class ServiceTokenEndpoint
+class ServiceTokenRoutes
   include Adornment::API::Endpoint
 
   Post "/services/token"
@@ -555,7 +555,7 @@ class ServiceTokenEndpoint
   end
 end
 
-class StockEndpoint
+class StockRoutes
   include Adornment::API::Endpoint
 
   Get "/stock"
@@ -589,7 +589,7 @@ curl -u ann:secret localhost:9292/stock                                         
 ```ruby
 IMPLICIT = S::OAuth2.new(flows: { implicit: { authorization_url: "https://id.example.com/authorize" } }, scheme_name: "Implicit")
 
-class WidgetsEndpoint
+class WidgetsRoutes
   include Adornment::API::Endpoint
 
   Get "/widgets"
@@ -630,7 +630,7 @@ PROVIDER = S::OAuth2.new(
   scheme_name: "Provider"
 )
 
-class CatalogEndpoint
+class CatalogRoutes
   include Adornment::API::Endpoint
 
   Get "/catalog"
@@ -673,7 +673,7 @@ tools. adornment-api does not fetch it. **The value is the whole `Authorization`
 ```ruby
 OPENID = S::OpenIdConnect.new(open_id_connect_url: "https://accounts.example.com/.well-known/openid-configuration")
 
-class NotesEndpoint
+class NotesRoutes
   include Adornment::API::Endpoint
 
   Get "/notes"
@@ -720,7 +720,7 @@ ssl_bind "0.0.0.0", "9292", cert: "server.pem", key: "server.key", ca: "ca.pem",
 ```ruby
 CERTIFICATE = S::MutualTLS.new(env: "puma.peercert", description: "A certificate signed by the example.com CA")
 
-class LedgerEndpoint
+class LedgerRoutes
   include Adornment::API::Endpoint
 
   Get "/ledger"
@@ -765,7 +765,7 @@ class KeyOwner
   end
 end
 
-class CartEndpoint
+class CartRoutes
   include Adornment::API::Endpoint[prefix: "/cart"]
 
   Get "/"
@@ -817,7 +817,7 @@ class ItemsUser
   end
 end
 
-class ItemsEndpoint
+class ItemsRoutes
   include Adornment::API::Endpoint[prefix: "/items"]
 
   Post "/"
@@ -868,7 +868,7 @@ class Staff
   end
 end
 
-class TicketsEndpoint
+class TicketsRoutes
   include Adornment::API::Endpoint
 
   Get "/tickets"
@@ -900,7 +900,7 @@ Every scheme with `auto_error: true` must be satisfied. OpenAPI lists them in on
 PARTNER = S::APIKeyHeader.new(name: "X-Partner", scheme_name: "Partner")
 PARTNER_USER = S::HTTPBearer.new(scheme_name: "PartnerUser")
 
-class PartnerOrdersEndpoint
+class PartnerOrdersRoutes
   include Adornment::API::Endpoint
 
   Get "/partner/orders"
@@ -949,7 +949,7 @@ class ScriptOrPerson
   end
 end
 
-class ExportsEndpoint
+class ExportsRoutes
   include Adornment::API::Endpoint
 
   Get "/exports"
@@ -980,7 +980,7 @@ The same `auto_error: false`, when a request without a credential is fine:
 ```ruby
 VISITOR = S::HTTPBearer.new(scheme_name: "Visitor", auto_error: false)
 
-class FeedEndpoint
+class FeedRoutes
   include Adornment::API::Endpoint
 
   Get "/feed"
@@ -1009,7 +1009,7 @@ scheme, or `Security.scoped(Class, scopes: [...])`. The app's run first, then th
 then the operation's.
 
 ```ruby
-class BackOfficeEndpoint
+class BackOfficeRoutes
   include Adornment::API::Endpoint[prefix: "/office", dependencies: [S.scoped(ItemsUser, scopes: ["items:read"])]]
 
   Get "/"
@@ -1023,7 +1023,7 @@ class BackOfficeEndpoint
 end
 
 class OfficeApp < Adornment::API::App[dependencies: [KeyOwner]] # every operation of the app
-  mount BackOfficeEndpoint
+  mount BackOfficeRoutes
 end
 ```
 
@@ -1055,7 +1055,7 @@ class DocsApp < Adornment::API::App[
   # keep what was typed after a reload, and send cookies to another origin
   swagger_ui_parameters: { persist_authorization: true, with_credentials: true }
 ]
-  mount OrdersEndpoint
+  mount OrdersRoutes
 end
 ```
 
@@ -1072,7 +1072,7 @@ Replace the scheme with the credential every request then has, and the check sti
 
 ```ruby
 class SignedInApp < Adornment::API::App
-  mount CartEndpoint
+  mount CartRoutes
   stub KEY, "key-ann"
 end
 ```
@@ -1085,7 +1085,7 @@ Or replace the class that checks it with whoever the caller is. The scheme is no
 
 ```ruby
 class AnnsApp < Adornment::API::App
-  mount CartEndpoint
+  mount CartRoutes
   stub KeyOwner, Data.define(:name).new(name: "ann")
 end
 ```

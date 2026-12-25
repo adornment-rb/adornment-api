@@ -19,10 +19,10 @@ module Shop
     # operationIds for client generators: "items_index", "orders_create", ...
     generate_unique_id: -> (route) { "#{route.tags.last.downcase}_#{route.name}" }
   ]
-    mount AuthEndpoint, UsersEndpoint, PreferencesEndpoint, CategoriesEndpoint, ItemsEndpoint, ItemFeedbackEndpoint,
-          CatalogEndpoint, OrdersEndpoint, AdminEndpoint
+    mount AuthRoutes, UsersRoutes, PreferencesRoutes, CategoriesRoutes, ItemsRoutes, ItemFeedbackRoutes,
+          CatalogRoutes, OrdersRoutes, AdminRoutes
     # One class, two paths: tags are added to the class's, so the operationIds differ.
-    mount HealthEndpoint
-    mount HealthEndpoint, at: "/livez", tags: ["Kubernetes"]
+    mount HealthRoutes
+    mount HealthRoutes, at: "/livez", tags: ["Kubernetes"]
   end
 end

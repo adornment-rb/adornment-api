@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Shop
-  class CategoriesEndpoint
+  class CategoriesRoutes
     include Adornment::API::Endpoint[prefix: "/categories", tags: ["Categories"]]
 
     Get "/"

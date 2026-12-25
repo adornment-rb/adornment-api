@@ -1,0 +1,5 @@
+# frozen_string_literal: true
+
+module <%= namespace %>
+  class <%= klass %>NotFoundError < Adornment::API::HTTPError[status: 404]; end
+end

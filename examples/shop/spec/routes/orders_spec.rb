@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Shop::OrdersEndpoint do
+RSpec.describe Shop::OrdersRoutes do
   describe "POST /orders/quote" do
     it "prices a cart without placing it; the body is {\"items\": [...]}" do
       post_json "/orders/quote", { items: [{ item_id: 1, quantity: 2 }, { item_id: 2 }] }

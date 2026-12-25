@@ -295,7 +295,7 @@ module SecurityDependenciesSpec
           define_method(:a) { |_m:, _w:| { v: 1 } }
         end
         expect(registry_problems { build(klass) }).to contain_exactly(
-          "Misplaced#check: Raises in a dependency class goes above def initialize",
+          "Misplaced#check: Raises in a dependency class goes above def initialize or its Around() method",
           "Wrong#initialize: Raises String must be an Adornment::API::HTTPError subclass with a status, or an exception class mapped with `from` or `ExceptionHandler`"
         )
       end

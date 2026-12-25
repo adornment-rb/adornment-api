@@ -1,0 +1,24 @@
+# frozen_string_literal: true
+
+require "adornment/api"
+require "zeitwerk"
+
+# Loads the app. A file defines the constant it is named after: schemas/book_response.rb is
+# <%= namespace %>::BookResponse, and in routes/ the constant ends in Routes: routes/health.rb is
+# <%= namespace %>::HealthRoutes. A new folder needs its name in the list below.
+module <%= namespace %>
+  class Inflector < Zeitwerk::Inflector
+    def camelize(name, path) = File.dirname(path) == "#{__dir__}/routes" ? "#{super}Routes" : super
+  end
+
+  loader = Zeitwerk::Loader.new
+  loader.inflector = Inflector.new
+  %w[domain schemas errors repositories services dependencies routes].each do |folder|
+    path = File.join(__dir__, folder)
+    loader.push_dir(path, namespace: self) if Dir.exist?(path)
+  end
+  loader.setup
+  loader.eager_load
+end
+
+require_relative "<%= app %>_app"

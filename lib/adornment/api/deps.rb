@@ -2,8 +2,35 @@
 
 module Adornment
   module API
+    # `Around()` above a method of a dependency class: the rest of the request runs inside the method's
+    # `yield`, so what it opens is closed whatever happens.
+    #
+    #   class Transaction
+    #     include Adornment::API::Deps[]
+    #
+    #     Around()
+    #     def run = DB.transaction { yield }
+    #   end
+    #
+    # The method takes no parameters (the constructor declares them) and yields once. It is called on the
+    # dependency's instance, before what depends on it is built, and returns before the response is sent.
+    class Around
+      include Adornment::Annotation[]
+
+      # @param site [Adornment::Core::Site]
+      def validate(site)
+        raise ArgumentError, "Around goes above an instance method, not above a class method" if site.singleton?
+        raise ArgumentError, "Around goes above a method that yields, not above initialize" if site.method.name == :initialize
+        return if site.method.parameters.all? { |kind, _| kind == :block }
+
+        raise ArgumentError, "an Around method takes no parameters (declare them with Params above def initialize), " \
+                             "got #{site.method.parameters.inspect}"
+      end
+    end
+
     # Makes a class a dependency class whose constructor declares what it needs: enables `Params`
-    # and `Raises` above `def initialize` and makes the markers of {Parameters} visible.
+    # and `Raises` above `def initialize`, `Around` above one method, and makes the markers of
+    # {Parameters} visible.
     #
     #   class CurrentUser
     #     include Adornment::API::Deps[]
@@ -56,7 +83,7 @@ module Adornment
           super
           raise ArgumentError, "include Adornment::API::Deps[] in a class, not in #{base.inspect}" unless base.is_a?(Class)
 
-          base.include(Adornment[Raises, Params])
+          base.include(Adornment[Raises, Params, Around])
         end
 
         def self.inspect = "Adornment::API::Deps[]"

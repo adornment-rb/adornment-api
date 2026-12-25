@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Shop::HealthEndpoint do
+RSpec.describe Shop::HealthRoutes do
   describe "GET /health" do
     it "answers ok with the version, signed in or not" do
       get "/health"

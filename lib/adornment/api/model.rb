@@ -30,11 +30,9 @@ module Adornment
       def self.handles?(schema) = Model.model?(schema)
 
       # @param error [Adornment::Model::Error]
-      # @param prefix [Array] prepended to its path
       # @return [Schema::Issue]
-      def self.issue(error, prefix = NO_PATH)
-        Schema::Issue.new(type: error.code.name, path: prefix.empty? ? error.path : prefix + error.path, message: error.message,
-                          input: error.input, ctx: error.ctx)
+      def self.issue(error)
+        Schema::Issue.new(type: error.code.name, path: error.path, message: error.message, input: error.input, ctx: error.ctx)
       end
 
       # @param model [Class]
@@ -72,6 +70,7 @@ module Adornment
         @json = json
         @casing = casing
         @variant = casing && ModelAdapter.cased(model, casing) # compiled now, with every class inside it
+        @parsed = json && !own_validate?
         # What writes its output under other names than the Ruby ones: the casing, or a field's own `key:`.
         @writer = @variant || (model.cased(:declared) if Model::Serializer.renames?(model))
         # {#render}'s one pass, generated now: requests compile nothing
@@ -79,10 +78,30 @@ module Adornment
         freeze
       end
 
-      # @return [Class, Adornment::Model::Casing::Variant] what reads its input: the class, or the
-      #   class in the adapter's casing (`validate` gives an instance or a Failure, either way)
+      # @return [Boolean] whether the class reads input with a `validate` of its own (a casing never calls one)
       # @api private
-      def reader = @variant || @model
+      def own_validate? = @casing.nil? && Model::Compilation.own?(@model, :validate)
+
+      # What takes JSON text to an instance (`read`), or an output to JSON text (`write`), in one step, and gives
+      # nil for what {#read} or {#render} has to look at.
+      # @api private
+      # @return [#read, #write, nil] nil without a gem that does it (adornment-model-native), and for a class that
+      #   the gem leaves to Ruby
+      def text
+        gem = @direction == :output ? Model.json_writer : Model.json_reader
+        gem&.build(@model, @casing || :declared)
+      end
+
+      # Reads input, in the adapter's casing when it has one. A parsed JSON body is read by the rules of the
+      # model's `validate_json`: JSON has only text for a Time, a Date and a map's key, so a strict class takes it.
+      # @api private
+      # @return [Object, Adornment::Model::Failure] the instance, or the errors
+      def read(input)
+        if !@parsed then (@variant || @model).validate(input)
+        elsif @variant then @variant.__send__(:json, input)
+        else @model.__model_json(input)
+        end
+      end
 
       # @param transport [Symbol] :text or :json
       # @return [ModelAdapter]
@@ -102,7 +121,7 @@ module Adornment
       # the input as sent.
       # @return [Schema::Result] the instance as the value
       def validate(input)
-        result = reader.validate(input)
+        result = read(input)
         return Schema::Result.new(value: result, issues: NO_ISSUES) unless result.failure?
 
         Schema::Result.new(value: nil, issues: result.errors.map { |error| ModelAdapter.issue(error) }.freeze)
@@ -159,29 +178,14 @@ module Adornment
       end
 
       NO_ISSUES = [].freeze
-      NO_PATH = [].freeze
     end
 
     # A parameter's type (a scalar, `List[...]`, `Optional[...]`, a model for Body lists),
     # validated by an {Adornment::Model::TypeAdapter}, so that parameters and model fields share
     # one implementation of each type: the same coercions, constraints, codes and messages. A value
-    # parameter is itself a Field ({Parameter}), compiled as it is. `call(value, path,
-    # issues)` returns the value, or {FAIL} after appending {Schema::Issue}s to `issues`.
+    # parameter is itself a Field ({Parameter}), compiled as it is.
     # @api private
     class Caster
-      FAIL = Object.new
-      def FAIL.inspect = "Adornment::API::Caster::FAIL"
-      FAIL.freeze
-      # What {#try} returns when it cannot tell: the adapter decides.
-      UNDECIDED = Object.new.freeze
-
-      # The scalar kinds {#try} reads.
-      SCALARS = %i[integer float string boolean].freeze
-      # The constraints {#try} checks with adornment-model's own predicates (`pattern:` is left
-      # to the adapter: it may time out).
-      CHECKED = %i[gt ge lt le min_length max_length in min_items max_items].freeze
-      NODE_KEYS = %i[kind nullable constraints shown validators item].freeze
-
       # @return [Adornment::Model::TypeAdapter]
       attr_reader :adapter
       # @return [Symbol, nil] the casing of the models and maps in the value (JSON bodies)
@@ -192,92 +196,21 @@ module Adornment
       # @param constraints [Hash] the type's own keywords, as `Field` takes them (types only)
       # @raise [Adornment::Model::DefinitionError]
       def initialize(type, casing: nil, **constraints)
-        @adapter = Model::TypeAdapter.new(type, casing: casing || :declared, **constraints)
-        node = @adapter.node
+        adapter = Model::TypeAdapter.new(type, casing: casing || :declared, **constraints)
+        # Only the type of a JSON body holds model classes, and only their fields read parsed JSON in another way
+        # ({ModelAdapter#read}).
+        @adapter = adapter.for_json || adapter
         @casing = casing
-        lax = @adapter.model.model_config.mode == :lax
-        @scalar = lax && scalar?(node) ? node : nil
-        @list = lax && !@scalar && node[:kind] == :list && plain?(node) && scalar?(node[:item]) ? node : nil
         freeze
       end
 
-      def call(value, path, issues)
-        cast = try(value)
-        return cast unless cast.equal?(UNDECIDED)
-
-        cast = @adapter.validate(value)
-        return cast unless cast.instance_of?(Model::Failure)
-
-        issues.concat(cast.errors.map { |error| ModelAdapter.issue(error, path) })
-        FAIL
-      end
-
-      # The value the adapter returns for a valid scalar or list of scalars, without building its
-      # model instance; {UNDECIDED} for anything else (invalid values, nil, other types). It runs
-      # adornment-model's own coercers and constraint predicates, in its generated code's order.
-      # @return [Object]
-      def try(value)
-        if @scalar then scalar(@scalar, value)
-        elsif @list then list(@list, value)
-        else UNDECIDED
-        end
-      end
+      # @return [Object, Adornment::Model::Failure] the value as the type stores it, or the errors
+      def call(value) = @adapter.validate(value)
 
       # @param generator [Adornment::Model::JSONSchema::Generator, nil] places nested models
       #   (OpenAPI components)
       # @return [Hash]
       def json_schema(generator = nil) = @adapter.json_schema(generator)
-
-      private
-
-      def plain?(node) = node[:validators].empty? && (node.keys - NODE_KEYS).empty? && (node[:constraints].keys - CHECKED).empty?
-
-      def scalar?(node) = SCALARS.include?(node[:kind]) && plain?(node)
-
-      # The exact type check of adornment-model's generated code; anything else goes through the
-      # kind's lax coercer.
-      def exact?(kind, value)
-        case kind
-        when :integer then value.is_a?(::Integer)
-        when :float then value.is_a?(::Float)
-        when :string then value.instance_of?(::String)
-        else true.equal?(value) || false.equal?(value)
-        end
-      end
-
-      def scalar(node, value)
-        kind = node[:kind]
-        unless exact?(kind, value)
-          value = Model::Coerce::LAX.fetch(kind).coerce(value)
-          return UNDECIDED if Model::INVALID.equal?(value)
-        end
-        return UNDECIDED if kind == :float && !value.finite?
-        return UNDECIDED if kind == :string && !Model::Text.valid?(value)
-        return UNDECIDED unless holds?(node, value)
-
-        kind == :string && !value.frozen? ? value.dup.freeze : value
-      end
-
-      def list(node, value)
-        return UNDECIDED unless value.instance_of?(Array) && holds?(node, value)
-
-        item = node[:item]
-        out = nil
-        value.each_with_index do |element, index|
-          cast = scalar(item, element)
-          return UNDECIDED if cast.equal?(UNDECIDED)
-
-          (out ||= value.dup)[index] = cast unless cast.equal?(element)
-        end
-        if out then out.freeze
-        else value.frozen? ? value : value.dup.freeze
-        end
-      end
-
-      def holds?(node, value)
-        constraints = node[:constraints]
-        constraints.empty? || constraints.all? { |option, limit| Model::Constraints::OPTIONS.fetch(option).holds.call(value, limit) }
-      end
     end
   end
 end

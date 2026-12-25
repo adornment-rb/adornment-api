@@ -39,7 +39,7 @@ module Adornment
           @model = document.schema
           @lenient = document.lenient
           @casing = casing
-          @reader = ModelAdapter.new(@model, casing: casing).reader # compiled now; reads String keys
+          @adapter = ModelAdapter.new(@model, casing: casing) # compiled now; reads String keys
           JSONAPI.definition(@model, casing)
           freeze
         end
@@ -55,7 +55,7 @@ module Adornment
           values, place = reader.primary(@model)
           return failure(reader.issues.uniq) unless reader.issues.empty? # a resource linked twice fails once
 
-          result = @reader.validate(values)
+          result = @adapter.read(values)
           return API::Schema::Result.new(value: result, issues: ModelAdapter::NO_ISSUES) unless result.instance_of?(Model::Failure)
 
           # A resource linked twice (one in `included`) fails once.

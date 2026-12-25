@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Shop::ItemFeedbackEndpoint do
+RSpec.describe Shop::ItemFeedbackRoutes do
   describe "GET /items/{id}/reviews" do
     it "lists an item's reviews, newest first" do
       as_bob

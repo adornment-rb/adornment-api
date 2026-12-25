@@ -29,7 +29,7 @@ lib/adornment/api/
   marker.rb                            shared construction, equality, and freezing for parameter markers
   signatures.rb                        reads Params and checks Ruby method signatures
   parameters.rb                        Parameter (value markers' Field base), markers (Path ... SecurityScopes), their shared value rules (Rules), Parameters, UploadFile, Params
-  deps.rb                              Deps, Deps[] (dependency classes: Params and Raises above def initialize)
+  deps.rb                              Deps, Deps[] (dependency classes: Params and Raises above def initialize), Around
   validation.rb                        the validation plugin protocol
   security.rb, security/               Security (annotation + namespace), the schemes (one file per kind)
   endpoint.rb                          Endpoint, Endpoint[...]
@@ -38,9 +38,14 @@ lib/adornment/api/
   app/swagger_ui.rb                    App::SwaggerUI: the Swagger UI settings `App[...]` takes (`swagger_ui_parameters:`, `swagger_ui_init_oauth:`) and their checks
   compiler.rb, compiler/               build time: routes, parameters (adapters.rb: one TypeAdapter per distinct validation), dependencies, outputs, checks
   openapi.rb                           build time: the OpenAPI document
+  cli.rb, cli/                         the `adorn` command (exe/adorn), which `adornment/api` does not load
+    generator.rb, templates/           `adorn new` and `adorn generate`: every file is made, then written
+    field.rb                           a field on the command line, declared in a model class to check it
+    app_file.rb                        finds the app class by reading the source (Prism), and mounts the routes in it
+    inspector.rb, schema_text.rb       `adorn routes` and `adorn endpoint`: the built app's operations, from their OpenAPI document
   runtime/                             request time
     router.rb                          RouteTemplate (also used by the compiler), Router
-    scan.rb                            Scan: what is refused in request text before it is parsed (NUL bytes, numbers too long to read)
+    scan.rb                            Scan: decodes the parts of a query, finds what is refused in request text before it is parsed (NUL bytes, numbers too long to read), and in an `Any`
     sources.rb                         request sources: flat query/form parsing, JSON body, multipart (FlatParams), tempfile release (Tempfiles)
     context.rb                         per-request state
     params.rb                          compiled parameter readers, Plan (the two phases)
@@ -93,7 +98,8 @@ documented public API.
   included). `Marker` also gives `[]` (= `new`), `==`/`eql?`/`hash` over the class and supplied
   fields, and `inspect` as written; it reads only the declared field lists, never
   `initialize.parameters`. Whether a value parameter's type suits its kind (a flattened model, a
-  list of scalars) is checked at build time.
+  list of scalars), and whether its source can carry each field of a flattened model, is checked at build
+  time.
 - `Params` is defined here, not in core: a named annotation class whose `initialize(**parameters)`
   takes the mapping as keywords (`Params id: Path[Integer]`), normalizes bare markers through
   their `new` and runs `Params.check!` (every value a `Marker` whose `parameter_kind` is one of
@@ -105,8 +111,8 @@ documented public API.
   which core wraps in `Adornment::DefinitionError` at the `def`. adornment-api installs no
   definition hooks of its own. Definitions that take no `Params` (unannotated redefinitions
   included) are not checked there; the build re-checks every action.
-- `include Deps[]` activates a dependency class for `Raises` and `Params`; the compiler reads
-  `Raises` only from classes that include it. A class with a parameterless constructor needs
+- `include Deps[]` activates a dependency class for `Raises`, `Params` and `Around`; the compiler reads
+  `Raises` and `Around` only from classes that include it. A class with a parameterless constructor needs
   no declarations and is built with `new`. Constructors with parameters must declare them
   with `Params`; leaving out `Deps[]` does not bypass signature checks. `Parameters` itself
   only holds constants.
@@ -224,11 +230,13 @@ App#call ─ docs pages (/openapi.json, /docs) ──── Router#match ─ Han
   (`Rack::BodyProxy`), or at once when the request raises (`Sources::Tempfiles`). A source that
   holds a NUL byte, and a JSON body with a number of more than `Limits::NUMBER_DIGITS` digits, is a
   `Sources::Failure` before it is parsed (`Runtime::Scan`); a path or header value with one is
-  refused by its parameter (`PathParam`, `HeaderParam`).
+  refused by its parameter (`PathParam`, `HeaderParam`). Rack splits a query and a URL-encoded form and
+  applies its limits; `Scan::UNESCAPE` decodes the parts for it.
 - **Readers.** Each `Param` subclass reads its raw value and validates it in `accept`: absent
   values (the frozen default, or a `missing` error), explicit null for `Optional`, scalars and
   lists (a `Caster`: adornment-model's `TypeAdapter` of the declared type), uploads, models
-  (adapters), then the validation plugins. A source that cannot be read (malformed JSON, wrong
+  (adapters), then, for a type with an `Any` in it (`holds_any`, decided at build), `Scan.unfit`, then the
+  validation plugins. A source that cannot be read (malformed JSON, wrong
   media type, a parser limit) is reported once per request by the phase that reads it first.
   Errors are `ErrorDetail`s until the app's error formatter renders them; one built from an
   adornment-model error reads its `input` from the request only when asked.
@@ -240,6 +248,14 @@ App#call ─ docs pages (/openapi.json, /docs) ──── Router#match ─ Han
   is instantiated with its validated parameters, injected values and its own dependencies. A
   cache key that only one node of the operation reaches is resolved at most once per request
   anyway, so that node is compiled without the cache (no cache Hash for the request).
+- **Around.** For an operation with a dependency that has an `Around()` method, the plan compiles the order in
+  which its dependencies are built into a list of `Step`s, and `Plan#around` takes them one by one: a step that
+  opens calls the method and takes the steps after it in the method's block, the last one the action and
+  `render`. An error unwinds through the methods. Every dependency of such an operation is in the request cache,
+  one with `cache: false` under a key of its own, so all are built once and in the order they are declared.
+  `AroundNode#open` checks that the method ran its block once and let its error through, and `Context#close`
+  freezes the injected `Response` when the answer is written. The rescue clauses of `Handler#dispatch` are outside: what a method raises is answered as an action's
+  error is. Every other operation takes `Plan#call`.
 - **Rendering.** The status is the first `Output`'s, or the one set on the injected `Response` (only declared
   ones are accepted). The body object validates and filters the value; declared headers are
   required and stringified.
@@ -272,13 +288,8 @@ depends on mutable global state.
   variant (`for_output`). A Model class validates every source with its own configuration (lax by
   default). Parameters that are not models (scalars, lists, `Optional`) are compiled into an
   `Adornment::Model::TypeAdapter` (`Caster`): one anonymous Model class with one field, so each
-  type, coercion, error type and message has one implementation. Building that class's instance
-  per request is what `Caster#try` avoids: for a valid scalar or list of scalars (lax mode,
-  constraints other than `pattern:`) it runs adornment-model's own coercers (`Coerce::LAX`), text
-  check and constraint predicates (`Constraints::OPTIONS`) and returns what the adapter would;
-  anything it cannot decide (invalid values, nil, nested types) goes to the adapter, which
-  reports the errors. `spec/api/caster_spec.rb` checks it against the adapter on fixed and random
-  inputs. Model bodies are validated by the model class itself (no `Schema::Result`), and model
+  type, coercion, error type and message has one implementation, in a method generated for the
+  type. Model bodies are validated by the model class itself (no `Schema::Result`), and model
   outputs are rendered by `ModelAdapter#render`. Outputs go through
   `serialize(value)` when the adapter has it: a returned instance is dumped without being
   validated again; a Hash or an application object is read, validated and dumped by the model in
@@ -290,6 +301,11 @@ depends on mutable global state.
   JSON Schemas come from `Adornment::Model::JSONSchema::Generator`, whose namer places nested
   models in OpenAPI components. Components are named last: a `$ref` holds a placeholder until every
   use of a model is known, because whether it needs `<Name>Input` and `<Name>Output` depends on all of them.
+- **JSON in one step, when a gem offers it.** `ModelAdapter#text` asks adornment-model's `json_reader` or
+  `json_writer` (nil without adornment-model-native) for what reads the whole body to an instance, or writes an
+  output to text, in the adapter's casing. The handler and the output body ask once, at build. A nil from it, at
+  build or for one text or output, means the way above, which gives every error: `Sources.body` checks the media
+  type first, and a body read in one step is not looked through for overlong numbers, since the reader takes none.
 - **JSON:API at the HTTP edge.** A resource is a Model class with a `JSONAPI::Resource[type:]`
   declaration; its relationships are the fields whose type is a resource (read from the IR into a
   frozen `JSONAPI::Definition`, once per class). adornment-api applies the 1.0 media type rules

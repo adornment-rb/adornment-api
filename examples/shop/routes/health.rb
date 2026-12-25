@@ -2,7 +2,7 @@
 
 module Shop
   # Mounted twice (shop_app.rb): at /health for load balancers and at /livez for Kubernetes.
-  class HealthEndpoint
+  class HealthRoutes
     include Adornment::API::Endpoint[prefix: "/health", tags: ["System"]]
 
     Get "/"

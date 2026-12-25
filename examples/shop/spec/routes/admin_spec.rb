@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Shop::AdminEndpoint do
+RSpec.describe Shop::AdminRoutes do
   describe "PUT /admin/read-only" do
     before { sign_in }
 

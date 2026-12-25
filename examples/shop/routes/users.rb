@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Shop
-  class UsersEndpoint
+  class UsersRoutes
     include Adornment::API::Endpoint[prefix: "/users", tags: ["Users"]]
 
     Post "/"

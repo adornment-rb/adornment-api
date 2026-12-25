@@ -11,7 +11,7 @@ module AnnotationDefinitionsSpec
     lib = File.expand_path("../../lib/adornment/api", __dir__)
 
     method_types = [R::Get, R::Post, R::Put, R::Patch, R::Delete, R::Head, R::Options, R::Route, R::Operation, R::Output,
-                    R::Raises, R::Params]
+                    R::Raises, R::Params, R::Around]
     fields = [Path, Query, Header, Cookie, Body, Form]
     markers = [*fields, Upload, Request, Response, Dep, Security, SecurityScopes]
 

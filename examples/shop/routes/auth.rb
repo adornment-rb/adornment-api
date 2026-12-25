@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module Shop
-  class AuthEndpoint
+  class AuthRoutes
     include Adornment::API::Endpoint[prefix: "/auth", tags: ["Auth"]]
 
     Post "/login"

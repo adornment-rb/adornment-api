@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Shop::AuthEndpoint do
+RSpec.describe Shop::AuthRoutes do
   describe "POST /auth/login" do
     it "signs in with a session cookie and answers the user" do
       post_json "/auth/login", { email: "ANN@example.com", password: "secret" }

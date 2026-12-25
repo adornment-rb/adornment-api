@@ -3,7 +3,7 @@
 module Shop
   # The catalogue. Reading is public; selling needs a signed-in user (a token needs the "items"
   # scope), and an item can be changed by its owner or an admin (checked in the actions).
-  class ItemsEndpoint
+  class ItemsRoutes
     include Adornment::API::Endpoint[prefix: "/items", tags: ["Items"]]
 
     IMAGE_TYPES = %w[image/png image/jpeg image/webp].freeze

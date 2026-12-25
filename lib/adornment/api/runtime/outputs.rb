@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "tempfile"
+
 module Adornment
   module API
     # Declared response bodies, headers and error responses, compiled when the app is built. One
@@ -69,9 +71,11 @@ module Adornment
           when ::Float then "#{value}, a number that is not finite"
           when ::String then "a String that is not UTF-8 text (#{value.encoding}, #{value.bytesize} bytes)"
           when ::Numeric, ::Symbol then nil
+          when ::Tempfile then "a Tempfile, which has no JSON form" # it passes `to_json` on to its File
           else
-            klass = value.class
-            "a #{klass}, which has no JSON form" if klass.instance_method(:to_json).owner.equal?(GENERIC_TO_JSON)
+            klass = value.class # a delegator's may have no `to_json` at all
+            own = klass.method_defined?(:to_json) && !klass.instance_method(:to_json).owner.equal?(GENERIC_TO_JSON)
+            "a #{klass}, which has no JSON form" unless own
           end
         end
 
@@ -125,6 +129,7 @@ module Adornment
           @adapter = adapter
           @type = type.dup.freeze
           @model = adapter.instance_of?(ModelAdapter) # rendered without a Schema::Result
+          @text = adapter.text if @model
           freeze
         end
 
@@ -133,8 +138,11 @@ module Adornment
         # @return [Array<String>]
         def write(value, what, headers, _selection = nil)
           headers["content-type"] = @type
-          [Outputs.generate(render(value, what), what)]
+          [(@text && text(value)) || Outputs.generate(render(value, what), what)]
         end
+
+        # @return [String, nil] the JSON text, when it can be written in one step ({ModelAdapter#text})
+        def text(value) = @text.write(value)
 
         # @return [Hash]
         def render(value, what)
@@ -152,6 +160,12 @@ module Adornment
 
       # `Output [Schema]`
       class ListBody < SchemaBody
+        # @return [String, nil]
+        def text(value)
+          items = value.map { |item| super(item) || (return nil) } if value.instance_of?(Array)
+          items && "[#{items.join(',')}]"
+        end
+
         # @return [Array<Hash>]
         def render(value, what)
           raise ResponseValidationError, "#{what} returned #{value.class}, expected an Array" unless value.is_a?(Array)

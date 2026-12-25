@@ -72,6 +72,97 @@ module RequestTextSpec
     Params note: Body[String, embed: true]
     def json(note:) = { values: [note], encodings: [] }
   end
+
+  class Anything
+    include Adornment::Model[]
+
+    Field Any
+    attr_reader :value
+  end
+
+  class Holder
+    include Adornment::Model[]
+
+    Field List[Anything], default: []
+    attr_reader :items
+
+    Field AnyOf[Anything, Integer], default: 0
+    attr_reader :one
+
+    Field Optional[Holder], default: nil
+    attr_reader :inner
+
+    Field Float, default: 0.0
+    attr_reader :size
+  end
+
+  class Filter
+    include Adornment::Model[]
+
+    Field Any, default: nil
+    attr_reader :like
+  end
+
+  class Resource
+    include Adornment::Model[]
+    include Adornment::API::JSONAPI::Resource[type: "notes"]
+
+    Field String, default: "1"
+    attr_reader :id
+
+    Field Any
+    attr_reader :value
+  end
+
+  # Each action answers with what it was given.
+  class AnyEndpoint
+    include Adornment::API::Endpoint
+
+    Post "/body"
+    Output Anything
+    Params value: Body[Any]
+    def body(value:) = { value: value }
+
+    Post "/embedded"
+    Output Anything
+    Params first: Body[Any], second: Body[List[Any]]
+    def embedded(first:, second:) = { value: [first, second] }
+
+    Post "/model"
+    Output Anything
+    Params holder: Body[Holder]
+    def model(holder:) = { value: holder.items.map(&:value) }
+
+    Post "/document"
+    Output Anything
+    Params note: Body[Adornment::API::JSONAPI[Resource]]
+    def document(note:) = { value: note.value }
+
+    Post "/form"
+    Output Anything
+    Params value: Form[Any]
+    def form(value:) = { value: value }
+
+    Post "/parts"
+    Output Anything
+    Params value: Form[Any, default: nil], items: Form[List[Any], default: []], file: Upload[UploadFile, default: nil]
+    def parts(value:, items:, file:) = { value: [value, items, file&.filename] }
+
+    Post "/form-model"
+    Output Anything
+    Params filter: Form[Filter]
+    def form_model(filter:) = { value: filter.like }
+
+    Get "/text/{id}"
+    Output Anything
+    Params id: Path[Any], q: Query[Any, default: nil], trace: Header[Any, default: nil], session: Cookie[Any, default: nil]
+    def text(id:, q:, trace:, session:) = { value: [id, q, trace, session] }
+
+    Get "/filter"
+    Output Anything
+    Params filter: Query[Filter]
+    def filter(filter:) = { value: filter.like }
+  end
 end
 
 RSpec.describe "request text" do
@@ -111,6 +202,20 @@ RSpec.describe "request text" do
   it "reads a header value as UTF-8 text, and each item of a list" do
     expect(get("/headers", "HTTP_X_NAME" => "plain")).to eq(seen("plain"))
     expect(get("/headers", "HTTP_X_NAME" => "caf\u00E9", "HTTP_X_TAGS" => "\u00FC, b")).to eq(seen("caf\u00E9", "\u00FC", "b"))
+  end
+
+  it "decodes a query as Rack does, with the same errors" do
+    parser = Rack::Utils.default_query_parser
+    read = lambda do |text, unescape|
+      parser.parse_query(text.dup, "&", &unescape).to_a.flatten.map { |part| [part, part&.encoding] }
+    rescue StandardError => e
+      [e.class, e.message]
+    end
+    random = Random.new(1)
+    parts = ["a", "=", "&", "+", "%20", "%C3%A9", "%C3", "%FF", "%", "%4", "%zz", "%2B", "\u00E9", "\xFF", " ", "%00", ";"]
+    texts = ["", "plain", "a=1&a=2&b"] + Array.new(3000) { Array.new(random.rand(1..8)) { parts.sample(random: random) }.join }
+    differ = texts.flat_map { |text| [text, text.b] }.reject { |text| read.call(text, nil) == read.call(text, Adornment::API::Runtime::Scan::UNESCAPE) }
+    expect(differ).to eq([])
   end
 
   it "hands a security scheme its credential as UTF-8 text" do
@@ -187,6 +292,64 @@ RSpec.describe "request text" do
         .to eq([200, ["a%00", "0", "00", "t", "a", "b", "s"]])
       expect(answer(nul_app, "POST", "/form", multipart("a", "a.txt"))).to eq([200, ["a", "a.txt"]])
       expect(answer(nul_app, "POST", "/json", :input => '{"note":"a\u0000b"}', "CONTENT_TYPE" => "application/json")).to eq([200, ["a\0b"]])
+    end
+  end
+
+  describe "what no response could say back, in an Any" do
+    let(:any) { Rack::MockRequest.new(build(RequestTextSpec::AnyEndpoint)) }
+    let(:finite) { "Input should be a finite number" }
+    let(:unicode) { "Input should be a valid string, unable to parse raw data as a unicode string" }
+
+    def errors(response)
+      expect(response.status).to eq(422)
+      JSON.parse(response.body).fetch("detail").map { |detail| [detail["loc"], detail["type"], detail["msg"]] }
+    end
+
+    def json(path, body, type = "application/json") = any.post(path, "CONTENT_TYPE" => type, input: body)
+
+    it "is refused in a JSON body, wherever the Any is, as a typed value would be" do
+      expect(errors(json("/body", "1e400"))).to eq([[["body"], "finite_number", finite]])
+      expect(errors(json("/body", '{"a":[1,-1e400,1e400]}'))).to eq([[["body", "a", 1], "finite_number", finite]])
+      expect(errors(json("/body", %({"a":{"b":"\xFF"}}).b))).to eq([[%w[body a b], "string_unicode", unicode]])
+      expect(errors(json("/body", %({"\xFF":1}).b))).to eq([[["body", "\uFFFD"], "string_unicode", unicode]])
+      expect(errors(json("/embedded", '{"first":1e400,"second":[{},[1e400]]}')))
+        .to eq([[%w[body first], "finite_number", finite], [["body", "second", 1, 0], "finite_number", finite]])
+      expect(errors(json("/model", '{"items":[{"value":1},{"value":1e400}]}'))).to eq([[["body", "items", 1, "value"], "finite_number", finite]])
+      expect(errors(json("/model", '{"one":{"value":1e400}}'))).to eq([[%w[body one value], "finite_number", finite]])
+      expect(errors(json("/document", '{"data":{"type":"notes","attributes":{"value":1e400}}}')))
+        .to eq([[%w[body data attributes value], "finite_number", finite]])
+    end
+
+    it "is refused in a form, a path, a query, a header and a cookie" do
+      expect(errors(any.post("/form", "CONTENT_TYPE" => "application/x-www-form-urlencoded", input: "value=%FF"))).to eq([[%w[body value], "string_unicode", unicode]])
+      expect(errors(any.get("/text/%FF"))).to eq([[%w[path id], "string_unicode", unicode]])
+      expect(errors(any.get("/text/1?q=a&q=%FF"))).to eq([[%w[query q], "string_unicode", unicode]])
+      expect(errors(any.get("/text/1", "HTTP_TRACE" => "\xFF".b))).to eq([[%w[header trace], "string_unicode", unicode]])
+      expect(errors(any.get("/text/1", "HTTP_COOKIE" => "session=%FF"))).to eq([[%w[cookie session], "string_unicode", unicode]])
+      expect(errors(any.get("/filter?like[a]=%FF"))).to eq([[%w[query like a], "string_unicode", unicode]])
+    end
+
+    it "is a file sent as a form field, refused as by a String field: files are an Upload" do
+      file = ["a.txt", "hello"]
+      text = "Input should be a valid string"
+      expect(errors(any.post("/form", multipart([["value", file]])))).to eq([[%w[body value], "string_type", text]])
+      expect(errors(any.post("/parts", multipart([["value", file], %w[items a], ["items", file]]))))
+        .to eq([[%w[body value], "string_type", text], [["body", "items", 1], "string_type", text]])
+      expect(errors(any.post("/form-model", multipart([["like", file]])))).to eq([[%w[body like], "string_type", text]])
+      expect(JSON.parse(any.post("/parts", multipart([%w[value a], %w[items b], ["file", file]])).body)).to eq("value" => ["a", ["b"], "a.txt"])
+      expect(JSON.parse(json("/body", '{"tempfile":1}').body)).to eq("value" => { "tempfile" => 1 }) # a name like any other
+    end
+
+    it "leaves the errors of the types as they are, and every other value" do
+      expect(errors(json("/model", '{"items":[{"value":1e400}],"size":1e400}'))).to eq([[%w[body size], "finite_number", finite]])
+      [1, 1.5, nil, true, "\u00E9", { "a" => [{}, [], "\u0000"] }].each do |value|
+        response = json("/body", JSON.generate(value))
+        expect([response.status, JSON.parse(response.body)]).to eq([200, { "value" => value }])
+      end
+    end
+
+    it "does not look at the names a query model ignores" do
+      expect(any.get("/filter?like=a&utm=%FF").status).to eq(200)
     end
   end
 end

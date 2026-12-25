@@ -11,7 +11,8 @@ module Adornment
       #   called with none and needs no `Params`.
       # - `Dep[SCHEME]` / `Security[SCHEME]` is the value a security scheme extracts.
       # - A stub (`App.stub`) replaces a class or scheme everywhere; its constructor is not read.
-      # - `Raises` above a dependency's `def initialize` declares what its constructor raises.
+      # - `Raises` above a dependency's `def initialize` declares what its constructor raises, above its
+      #   `Around()` method what that raises.
       # - Problems name the full path: `ItemsEndpoint#show -> ItemRepository -> Store#initialize: ...`.
       #
       # Constructors are read level by level with {Signatures.read} (reflection only).
@@ -42,14 +43,16 @@ module Adornment
         # @!attribute [r] params
         #   @return [Array<Runtime::Param>] constructor parameters read from the request
         # @!attribute [r] errors
-        #   @return [Array<Class>] `Raises` above its `def initialize`
+        #   @return [Array<Class>] `Raises` above its `def initialize` and its `Around()` method
         # @!attribute [r] injected
         #   @return [Array<Parameters::Injected>] `Request`, `Response` and `SecurityScopes`
         # @!attribute [r] children
         #   @return [Array<Parameters::DependencyRef>] its `Dep[...]`/`Security[...]` parameters
         # @!attribute [r] needs
         #   @return [Array<Class>] the classes its constructor depends on
-        Definition = Data.define(:klass, :params, :errors, :injected, :children, :needs) do
+        # @!attribute [r] around
+        #   @return [Symbol, nil] its `Around()` method
+        Definition = Data.define(:klass, :params, :errors, :injected, :children, :needs, :around) do
           # @return [Boolean] whether its constructor takes `SecurityScopes`
           def takes_scopes? = injected.any? { |i| i.kind == :security_scopes }
         end
@@ -122,19 +125,22 @@ module Adornment
         # The dependency `target` as reached by one declaration, with its own dependencies.
         # @param solo [Hash{Object => true}] cache keys (by identity) that no other cached node of
         #   the operation shares: resolved once per request anyway, so they skip the request cache
+        # @param keep [Boolean] whether a `cache: false` one is kept in the request cache too, under a key of
+        #   its own: {Runtime::Plan#around} builds it before what takes it
         # @return [Runtime::Node]
-        def node(target, name: nil, parent_scopes: NONE, own_scopes: NONE, cache: true, stack: NONE, solo: NO_SOLO)
+        def node(target, name: nil, parent_scopes: NONE, own_scopes: NONE, cache: true, stack: NONE, solo: NO_SOLO, keep: false)
           scopes = (parent_scopes + own_scopes).uniq.freeze
           stubbed = @stubs.key?(target)
           definition = target.is_a?(Class) && !stubbed && !stack.include?(target) ? @definitions[target] : nil
           children = (definition&.children || NONE).map do |ref|
             node(ref.target, name: ref.name, parent_scopes: scopes, own_scopes: ref.scopes, cache: ref.cache, stack: [*stack, target],
-                             solo: solo)
+                             solo: solo, keep: keep)
           end.freeze
-          key = @uses_scopes[target] ? (@keys[[target, scopes.sort]] ||= [target, scopes.sort].freeze) : target
+          own = keep && !cache
+          key = own ? Object.new.freeze : key(target, scopes)
           # a scheme a dependency takes is asked for its credential before anything is built, and
           # the request cache is where the dependency finds it
-          cache &&= !solo.key?(key) || (target.is_a?(Security::Scheme) && !stack.empty?)
+          cache = own || (cache && (!solo.key?(key) || (target.is_a?(Security::Scheme) && !stack.empty?)))
           # The documentation key includes scopes for schemes, scoped declarations, and classes
           # that use scopes directly or through dependencies. This keeps distinct requirements visible.
           scoped = !own_scopes.empty? || target.is_a?(Security::Scheme) || @uses_scopes[target] ||
@@ -144,11 +150,14 @@ module Adornment
           return Runtime::StubNode.new(value: @stubs[target], **common) if stubbed
           return Runtime::SchemeNode.new(**common) if target.is_a?(Security::Scheme)
 
-          Runtime::ClassNode.new(reads: !definition.nil? && !definition.params.empty?,
-                                 injected: (definition&.injected || NONE).map { |i| [i.name, i.kind].freeze }.freeze, **common)
+          common[:reads] = !definition.nil? && !definition.params.empty?
+          common[:injected] = (definition&.injected || NONE).map { |i| [i.name, i.kind].freeze }.freeze
+          definition&.around ? Runtime::AroundNode.new(around: definition.around, **common) : Runtime::ClassNode.new(**common)
         end
 
         private
+
+        def key(target, scopes) = @uses_scopes[target] ? (@keys[[target, scopes.sort]] ||= [target, scopes.sort].freeze) : target
 
         # Reads constructors breadth first: one {Signatures.read} call per level.
         def read_all(queue)
@@ -161,12 +170,13 @@ module Adornment
             @problems.concat(report.problems)
             queue = {}
             batch.each do |klass, path|
-              errors = declared_errors(klass, labels[klass])
+              around = around_method(klass)
+              errors = declared_errors(klass, labels[klass], around)
               parameters = report.parameters[[klass, :initialize]] or next
               compiled = parameters.map { |parameter| Parameters.compile(labels[klass], parameter, klass, @problems, @adapters, @validators) }
               next unless compiled.all?
 
-              definition = define(klass, compiled, errors)
+              definition = define(klass, compiled, errors, around)
               @definitions[klass] = definition
               definition.children.each { |ref| @schemes << ref.target unless ref.target.is_a?(Class) }
               definition.needs.each { |needed| queue[needed] ||= [*path, name(klass)] unless @paths.key?(needed) }
@@ -174,15 +184,36 @@ module Adornment
           end
         end
 
-        def define(klass, compiled, errors)
+        def define(klass, compiled, errors, around)
           children = compiled.grep(Parameters::DependencyRef).freeze
           Definition.new(klass: klass, params: compiled.grep(Runtime::Param).freeze, errors: errors,
                          injected: compiled.grep(Parameters::Injected).freeze, children: children,
-                         needs: children.map(&:target).grep(Class).uniq.freeze)
+                         needs: children.map(&:target).grep(Class).uniq.freeze, around: around)
         end
 
-        # `Raises` above `def initialize`; anywhere else in a dependency class it is a problem.
-        def declared_errors(klass, label)
+        # @return [Symbol, nil] the method of a dependency class with an `Around()`: one at most
+        def around_method(klass)
+          return unless klass.include?(Deps)
+
+          methods = klass.annotated_with(Around).keys
+          @problems << "#{name(klass)}: Around() above #{methods.join(' and ')}: a dependency class has one" if methods.size > 1
+          (overridden(klass) - methods).each do |method|
+            @problems << "#{name(klass)}##{method} replaces a method with an Around() and has none, so nothing would run it: " \
+                         "write Around() above it too"
+          end
+          methods.first
+        end
+
+        # @return [Array<Symbol>] the methods with an `Around()` above them, or above one they override
+        def overridden(klass)
+          own = klass.ancestors.take_while { |ancestor| ancestor != Object }
+          own.flat_map { |ancestor| ancestor.instance_methods(false) + ancestor.private_instance_methods(false) }.uniq
+             .select { |method| klass.find_annotation(method, Around) }
+        end
+
+        # `Raises` above `def initialize` and the `Around()` method; anywhere else in a dependency class
+        # it is a problem.
+        def declared_errors(klass, label, around)
           return NONE unless klass.include?(Deps)
 
           begin
@@ -191,10 +222,10 @@ module Adornment
             @problems << "#{label}: #{e.message}"
           end
           declared = klass.annotated_with(Raises)
-          (declared.keys - [:initialize]).each do |method|
-            @problems << "#{name(klass)}##{method}: Raises in a dependency class goes above def initialize"
+          (declared.keys - [:initialize, around]).each do |method|
+            @problems << "#{name(klass)}##{method}: Raises in a dependency class goes above def initialize or its Around() method"
           end
-          Raises.errors_of(declared[:initialize])
+          [:initialize, around].flat_map { |method| Raises.errors_of(declared[method]) }
         end
 
         # Whether the scopes declared on `target` reach a `SecurityScopes`. A stub, or a class that

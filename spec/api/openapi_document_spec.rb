@@ -65,16 +65,6 @@ module OpenapiDocumentSpec
     attr_reader :house_no
   end
 
-  class Person
-    include Adornment::Model[]
-
-    Field String
-    attr_reader :name
-
-    Field Optional[Address], default: nil
-    attr_reader :home_address
-  end
-
   class Booking
     include Adornment::Model[]
 
@@ -397,14 +387,15 @@ module OpenapiDocumentSpec
       end
 
       it "references the models inside a form model as components" do
+        visit = stub_const("VisitIn", Models.build(address: Adornment::Model::AnyOf[String, Address])) # a form sends the String
         app = build(endpoint do
-          Post "/people"
+          Post "/visits"
           Output nil, status: 204
-          Params person: Form[Person]
-          def create(person:) = nil
+          Params visit: Form[visit]
+          def create(visit:) = nil
         end)
         doc = document(app)
-        expect(schemas(doc).dig("Body_create_people_post", "properties", "home_address", "anyOf", 0, "$ref")).to eq("#{prefix}.Address")
+        expect(schemas(doc).dig("Body_create_visits_post", "properties", "address", "anyOf", 1, "$ref")).to eq("#{prefix}.Address")
         expect(schemas(doc)).to have_key("OpenapiDocumentSpec.Address")
       end
     end
@@ -504,6 +495,11 @@ module OpenapiDocumentSpec
           Params article: Body[R::JSONAPI[ArticleIn]]
           define_method(:create) { |article:| { id: 1, title: article.title } }
 
+          Put "/article"
+          Output nil, status: 204
+          Params article: Body[R::JSONAPI[ArticleIn]]
+          define_method(:replace) { |article:| article && nil }
+
           Get "/plain"
           Output nil, status: 204
           define_method(:plain) { nil }
@@ -511,13 +507,14 @@ module OpenapiDocumentSpec
         statuses = -> (doc) { doc["paths"].transform_values { |item| item.values.first["responses"].keys } }
         app = build(klass)
         doc = document(app)
-        expect(statuses.call(doc)).to eq("/articles/{id}" => %w[200 406 415 422 500], "/articles" => %w[201 406 415 422 500], "/plain" => %w[204 500])
+        expect(statuses.call(doc)).to eq("/articles/{id}" => %w[200 406 415 422 500], "/articles" => %w[201 406 415 422 500],
+                                         "/article" => %w[204 415 422 500], "/plain" => %w[204 500])
         with = "application/vnd.api+json; charset=utf-8"
         expect(request(app, :get, "/articles/1", env: { "HTTP_ACCEPT" => with }).status).to eq(406)
         expect(request(app, :get, "/articles/1", env: { "CONTENT_TYPE" => with }).status).to eq(415) # the header alone: no body is read
         expect(request(app, :post, "/articles", json: {}, env: { "CONTENT_TYPE" => with }).status).to eq(415)
         expect(statuses.call(document(build(klass, json_api_negotiation: false))))
-          .to eq("/articles/{id}" => %w[200 422 500], "/articles" => %w[201 422 500], "/plain" => %w[204 500])
+          .to eq("/articles/{id}" => %w[200 422 500], "/articles" => %w[201 422 500], "/article" => %w[204 422 500], "/plain" => %w[204 500])
       end
 
       it "lists one schema once in an AnyOf" do

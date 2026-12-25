@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-RSpec.describe Shop::CatalogEndpoint do
+RSpec.describe Shop::CatalogRoutes do
   let(:jsonapi) { "application/vnd.api+json" }
 
   # category_id: :null sends null linkage ("category": {"data": null}). relationships: more of

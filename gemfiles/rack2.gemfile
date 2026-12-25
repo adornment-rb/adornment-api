@@ -18,3 +18,4 @@ gem "rack-unreloader", "~> 2.1" # the shop example
 gem "rake", "~> 13.0"
 gem "roda", "~> 3.100" # the benchmark specs
 gem "rspec", "~> 3.13"
+gem "zeitwerk", "~> 2.7" # loads the app that `adorn new` writes (spec/api/cli_spec.rb)
